@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Camera } from "lucide-react";
+import PhotoPickers from "./PhotoPickers";
 import { supabase } from "../lib/supabase";
-import { maxPhotoAttachments, photoAccept, preparePhoto, uploadErrorMessage } from "../lib/photoUpload";
+import { maxPhotoAttachments, preparePhoto, uploadErrorMessage } from "../lib/photoUpload";
 
 const bucket = "supervisor-training-photos";
 export const isTrainingVisit = (purpose: string) => purpose === "Training" || purpose === "Training / coaching";
@@ -64,22 +64,10 @@ export default function TrainingVisitPhoto({ visitId }: { visitId: string }) {
     <h3>Training photos <small>(optional)</small></h3>
     {photos.map(({ path, url }, index) => <div key={path}>
       {url && <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Training visit photo ${index + 1}`}/><span>Open photo {index + 1}</span></a>}
-      <label>Replace photo {index + 1}
-        <input type="file" accept={photoAccept} disabled={busy} onChange={event => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = "";
-          void savePhotos(files, path);
-        }}/>
-      </label>
+      <PhotoPickers libraryLabel={`Replace photo ${index + 1}`} cameraLabel={`Retake photo ${index + 1}`} disabled={busy} onFiles={files => void savePhotos(files, path)}/>
     </div>)}
-    <label><Camera size={16}/> {busy ? "Saving photos…" : "Add photos"}
-      <input aria-label="Choose training photos" type="file" accept={photoAccept} multiple
-        disabled={busy || photos.length >= maxPhotoAttachments} onChange={event => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = "";
-          void savePhotos(files);
-        }}/>
-    </label>
+    <PhotoPickers libraryLabel={busy ? "Saving photos…" : "Choose training photos"} cameraLabel="Take a training photo"
+      multiple disabled={busy || photos.length >= maxPhotoAttachments} onFiles={files => void savePhotos(files)}/>
     {message && <p role="status">{message}</p>}
   </section>;
 }

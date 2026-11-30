@@ -629,3 +629,5 @@ button.status-pill{border:0;cursor:pointer;font:inherit;font-size:.71rem;font-we
 .receipt-camera{position:relative;justify-self:start;cursor:pointer}
 .receipt-camera input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .receipt-camera:focus-within{outline:2px solid currentColor;outline-offset:3px}
+.photo-pickers{justify-content:flex-start;flex-wrap:wrap}
+.photo-pickers label:has(input:disabled){opacity:.55;cursor:default}

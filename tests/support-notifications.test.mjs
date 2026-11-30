@@ -13,7 +13,10 @@ const multiplePhotosMigration=readFileSync(new URL('../supabase/migrations/20261
 
 test('maintenance and technology requests accept and preserve multiple photos',()=>{
   assert.match(supportSource,/MAX_REQUEST_PHOTOS = 6/);
-  assert.match(supportSource,/multiple type="file"/);
+  assert.match(supportSource,/<PhotoPickers multiple/);
+  const picker = readFileSync(new URL("../src/components/PhotoPickers.tsx", import.meta.url), "utf8");
+  assert.match(picker, /aria-label=\{libraryLabel\}[^>]*multiple=\{multiple\}/);
+  assert.match(picker, /aria-label=\{cameraLabel\}[^>]*capture="environment"/);
   assert.match(supportSource,/image_paths: uploaded\.paths/);
   assert.match(supportSource,/support_ticket_updates\(id,note,status,image_path,image_paths/);
   assert.match(multiplePhotosMigration,/add column if not exists image_paths text\[\]/i);

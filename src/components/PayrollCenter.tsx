@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
-import { photoOrPdfAccept, preparePhotoOrPdf, uploadErrorMessage } from "../lib/photoUpload";
+import { preparePhotoOrPdf, uploadErrorMessage } from "../lib/photoUpload";
+import PhotoPickers from "./PhotoPickers";
 import type { Profile } from "../types";
 import { addDays, currentCycle, sections, type Entry } from "../../supabase/functions/payroll/model";
 
@@ -155,7 +156,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
       </div>
       {entry.type==="Legal Name Change"&&<label className="check-row payroll-attestation"><input type="checkbox" checked={entry.acknowledged} onChange={e=>update(index,"acknowledged",e.target.checked)}/><span>Legal paperwork was emailed, including the new Social Security card with the updated name.</span></label>}
       {entry.type==="Direct Deposit Update"&&<><div className="payroll-security-note"><strong>Do not enter bank account or routing information here.</strong><span>Send the new direct-deposit information through the approved secure email process.</span></div><label className="check-row payroll-attestation"><input type="checkbox" checked={entry.acknowledged} onChange={e=>update(index,"acknowledged",e.target.checked)}/><span>New direct-deposit information was emailed securely.</span></label></>}
-      {entry.type==="Partners Foundation Payroll Deduction"&&<div className="payroll-attachment"><label className="button secondary">{busy?"Uploading…":"Attach form or photo"}<input type="file" accept={photoOrPdfAccept} disabled={busy} onChange={e=>{const file=e.target.files?.[0];if(file)void uploadAttachment(index,file);e.currentTarget.value="";}}/></label>{entry.attachment_name&&<span><strong>{entry.attachment_name}</strong><button type="button" className="link-button" onClick={()=>void openAttachment(entry)}>View</button><button type="button" className="link-button danger-text" onClick={()=>{update(index,"attachment_path","");update(index,"attachment_name","");update(index,"attachment_type","");}}>Remove</button></span>}</div>}
+      {entry.type==="Partners Foundation Payroll Deduction"&&<div className="payroll-attachment"><PhotoPickers allowPdf libraryLabel={busy ? "Uploading…" : "Choose a form or photo"} cameraLabel="Take a form photo" disabled={busy} onFiles={files => void uploadAttachment(index, files[0])}/>{entry.attachment_name&&<span><strong>{entry.attachment_name}</strong><button type="button" className="link-button" onClick={()=>void openAttachment(entry)}>View</button><button type="button" className="link-button danger-text" onClick={()=>{update(index,"attachment_path","");update(index,"attachment_name","");update(index,"attachment_type","");}}>Remove</button></span>}</div>}
       <label>{descriptionRequired?"Description (required)":notesRequired?"Notes / reason (required)":"Notes (optional)"}<textarea maxLength={2000} value={entry.details} onChange={e=>update(index,"details",e.target.value)} placeholder={descriptionRequired?"Describe the miscellaneous payroll addition or correction.":notesRequired?"Explain why this payroll adjustment is needed.":"Add any helpful details for payroll."}/></label>
       {entry.type==="Pay Rate Change"&&<button type="button" className="button secondary" onClick={()=>{setEntries(es=>[...es,{...entry,position:"",amount:"",details:"",attachment_path:"",attachment_name:"",attachment_type:""}]);setDirty(true);}}>Add another position for this team member</button>}
     </>;
