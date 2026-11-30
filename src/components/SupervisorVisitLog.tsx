@@ -18,6 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { photoAccept, preparePhoto, uploadErrorMessage } from "../lib/photoUpload";
 import type { Profile } from "../types";
 import { templateCompletion, templateForVisit, visitTemplates, VisitTemplateSectionForm, type TemplateData, type TemplateField } from "./VisitTemplateForm";
 import type { PaperSection } from "../lib/visitPdf";
@@ -578,34 +579,43 @@ export default function SupervisorVisitLog({ profile, initialScheduleId }: { pro
     setMessage(`${merged.applied} answers added to blank fields. Review the visit and edit any answers before submitting.`);
   };
 
-  const uploadPhotos = async (files: FileList | null) => {
-    if (!supabase || !files?.length || readOnly) return;
-    let id = logId;
-    if (!id) id = (await persist("draft"))?.id ?? null;
-    if (!id) return;
+  const uploadPhotos = async (files: File[]) => {
+    if (!supabase || !files.length || readOnly || uploading) return;
     setUploading(true);
     setMessage("");
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) { setMessage(`${file.name} is not an image and was skipped.`); continue; }
-      const safeName = file.name.replace(/[^a-z0-9._-]/gi, "-");
-      const path = `${profile.id}/${id}/${crypto.randomUUID()}-${safeName}`;
-      const linked = await supabase.from("supervisor_visit_log_photos").insert({
-        visit_log_id: id,
-        uploaded_by: profile.id,
-        section_key: activeSteps[stepIndex]?.key ?? "details",
-        storage_path: path,
-        original_name: file.name,
-      }).select("id").single();
-      if (linked.error || !linked.data) { setMessage(linked.error?.message ?? "The photo record could not be created."); continue; }
-      const uploaded = await supabase.storage.from("supervisor-visit-photos").upload(path, file, { contentType: file.type, upsert: false });
-      if (uploaded.error) {
-        await supabase.from("supervisor_visit_log_photos").delete().eq("id", linked.data.id);
-        setMessage(uploaded.error.message);
+    try {
+      const id = logId ?? (await persist("draft"))?.id;
+      if (!id) return;
+      const failures: string[] = [];
+      for (const file of files) {
+        try {
+          const ready = await preparePhoto(file);
+          const safeName = ready.name.replace(/[^a-z0-9._-]/gi, "-");
+          const path = `${profile.id}/${id}/${crypto.randomUUID()}-${safeName}`;
+          const linked = await supabase.from("supervisor_visit_log_photos").insert({
+            visit_log_id: id,
+            uploaded_by: profile.id,
+            section_key: activeSteps[stepIndex]?.key ?? "details",
+            storage_path: path,
+            original_name: file.name,
+          }).select("id").single();
+          if (linked.error || !linked.data) throw linked.error ?? new Error("The photo record could not be created.");
+          const uploaded = await supabase.storage.from("supervisor-visit-photos").upload(path, ready, { contentType: ready.type, upsert: false });
+          if (uploaded.error) {
+            await supabase.from("supervisor_visit_log_photos").delete().eq("id", linked.data.id);
+            throw uploaded.error;
+          }
+        } catch (error) {
+          failures.push(uploadErrorMessage(error, "A photo could not be uploaded."));
+        }
       }
+      await loadPhotos(id);
+      setMessage(failures.length ? [...new Set(failures)].join(" ") : "Photos added to the visit draft.");
+    } catch (error) {
+      setMessage(uploadErrorMessage(error, "The visit photos could not be saved."));
+    } finally {
+      setUploading(false);
     }
-    setUploading(false);
-    await loadPhotos(id);
-    await load();
   };
 
   const updatePhotoCaption = async (photo: VisitPhoto, caption: string) => {
@@ -651,7 +661,11 @@ export default function SupervisorVisitLog({ profile, initialScheduleId }: { pro
   const sectionPhotos = photos.filter((photo) => photo.section_key === activeStep.key);
   const photoArea = !readOnly || sectionPhotos.length > 0 ? <section className="visit-photo-area">
     <div><Camera size={21} /><div><strong>{activeStep.key === "goals" ? "Photo of the posted goals" : "Optional photos for this section"}</strong><small>{activeStep.key === "goals" ? "Attach the goal board or the completed paper page." : "Attach evidence or a photo of the completed paper page. Photos are saved with the visit."}</small></div></div>
-    {!readOnly && <label className="button secondary visit-photo-button"><ImagePlus size={17} />{uploading ? "Uploading…" : "Add photos"}<input type="file" accept="image/*,.heic,.heif" multiple disabled={uploading} onChange={(event) => void uploadPhotos(event.target.files)} /></label>}
+    {!readOnly && <label className="button secondary visit-photo-button"><ImagePlus size={17} />{uploading ? "Uploading…" : "Add photos"}<input type="file" accept={photoAccept} multiple disabled={uploading} onChange={(event) => {
+      const files = Array.from(event.currentTarget.files ?? []);
+      event.currentTarget.value = "";
+      void uploadPhotos(files);
+    }} /></label>}
     {sectionPhotos.length > 0 && <div className="visit-photo-grid">{sectionPhotos.map((photo) => <article key={photo.id}>
       {photo.url ? <img src={photo.url} alt={photo.caption || photo.original_name} /> : <div className="visit-photo-placeholder">Photo</div>}
       <input value={photo.caption ?? ""} onChange={(event) => setPhotos((current) => current.map((item) => item.id === photo.id ? { ...item, caption: event.target.value } : item))} onBlur={(event) => void updatePhotoCaption(photo, event.target.value)} placeholder="Add a note about this photo" disabled={readOnly} />
@@ -759,7 +773,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId }: { pro
     {!readOnly && <details className="panel visit-paper-import" open={readingPaper || paperReview.length ? true : undefined}>
       <summary>Import completed paper form</summary>
       <p>Choose photos of the current visit form, one page per photo. Review detected answers and add them to blank fields in this draft.</p>
-      <input aria-label="Completed paper form photos" type="file" accept="image/*" multiple disabled={readingPaper || saving}
+      <input aria-label="Completed paper form photos" type="file" accept={photoAccept} multiple disabled={readingPaper || saving}
         onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void importPaper(files); }}/>
       {readingPaper && <p role="status">Reading paper pages…</p>}
       {paperReview.length > 0 && <div className="visit-paper-review">

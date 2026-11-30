@@ -1,21 +1,16 @@
 import type { TemplateField } from "../components/VisitTemplateForm";
+import { preparePhoto } from "./photoUpload.ts";
 
 export type PaperAnswer = { field: TemplateField; value: string };
 
 async function photoForImport(file: File) {
-  const bitmap = await createImageBitmap(file);
-  try {
-    const scale = Math.min(1, 2200 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("This browser could not prepare the photo.");
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", 0.83);
-  } finally { bitmap.close(); }
+  const ready = await preparePhoto(file, { forceJpeg: true, maxEdge: 2200, maxBytes: 1.4 * 1024 * 1024 });
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("The paper form photo could not be read."));
+    reader.readAsDataURL(ready);
+  });
 }
 
 export async function readPaperPages(files: File[], token: string, title: string, fields: TemplateField[]) {

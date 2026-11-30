@@ -41,7 +41,10 @@ test("charges require billing scope and support quick acknowledgement",()=>{
 });
 test("credit receipts have separate library and camera pickers", () => {
  const source=readFileSync(new URL("../src/components/Receipts.tsx",import.meta.url),"utf8");
- const picker=source.match(/<input type="file" aria-label="Choose a receipt photo or PDF"[^>]+/)[0];
+ const picker=source.match(/<input type="file" aria-label="Choose receipt photos or PDFs"[^>]+/)[0];
  assert.doesNotMatch(picker,/capture=/);
- assert.match(source, /aria-label="Take a receipt photo" accept="image\/\*" capture="environment"/);
+ assert.match(picker,/\bmultiple\b/);
+ assert.match(source, /aria-label="Take a receipt photo" accept=\{photoAccept\} capture="environment"/);
+ assert.match(source, /additional_storage_paths: uploadedPaths\.slice\(1\)/);
+ assert.match(review, /remove\(deleted\.storagePaths\)/);
 });

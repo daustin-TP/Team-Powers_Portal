@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Flame, History, ImagePlus, Pencil, Plus, Refrigerator, Save, Warehouse, Wrench, X } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { photoAccept, preparePhoto } from "../lib/photoUpload";
 import type { Profile } from "../types";
 
 const categories = ["Oven", "Walk-In", "Makeline", "Reach-In Cooler", "Heat Rack", "Other"] as const;
@@ -26,28 +27,6 @@ const equipmentIcons:Record<EquipmentCategory,typeof Wrench>={
 const localToday=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const displayDate=(value:string)=>new Date(`${value}T12:00:00`).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
 const storeName=(store:Store)=>store.store_number?`${store.name} ${store.store_number}`:store.name;
-
-function canvasBlob(canvas:HTMLCanvasElement,quality:number){
-  return new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error("The equipment picture could not be optimized.")),"image/jpeg",quality));
-}
-
-async function optimizeEquipmentImage(original:File){
-  if(original.size<=5*1024*1024&&["image/jpeg","image/png","image/webp"].includes(original.type))return original;
-  const bitmap=await createImageBitmap(original);
-  try{
-    let scale=Math.min(1,2200/Math.max(bitmap.width,bitmap.height)),latest:Blob|null=null;
-    for(const quality of [0.84,0.72,0.60]){
-      const canvas=document.createElement("canvas");
-      canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-      const context=canvas.getContext("2d");if(!context)throw Error("The equipment picture could not be optimized.");
-      context.drawImage(bitmap,0,0,canvas.width,canvas.height);latest=await canvasBlob(canvas,quality);
-      if(latest.size<=5*1024*1024)break;scale*=.78;
-    }
-    if(!latest||latest.size>8*1024*1024)throw Error("Choose a picture smaller than 8 MB.");
-    const name=(original.name.replace(/\.[^.]+$/,"" ).replace(/[^a-z0-9_-]/gi,"-")||"equipment")+".jpg";
-    return new File([latest],name,{type:"image/jpeg",lastModified:Date.now()});
-  }finally{bitmap.close();}
-}
 
 function EquipmentPhoto({path,alt,className}:{path:string;alt:string;className:string}){
   const [url,setUrl]=useState("");
@@ -105,7 +84,7 @@ export default function EquipmentInventory({profile,canRespond}:{profile:Profile
   const beginAdd=()=>{setDraft(emptyDraft);setPhoto(null);setEditorId("new");};
   const beginEdit=(item:Equipment)=>{setDraft({category:item.category,label:item.label,make:item.make,model:item.model,serial_number:item.serial_number});setPhoto(null);setEditorId(item.id);};
   const uploadPhoto=async(file:File)=>{
-    const ready=await optimizeEquipmentImage(file);
+    const ready=await preparePhoto(file);
     const safe=ready.name.replace(/[^a-z0-9._-]/gi,"-");
     const path=`${storeId}/${profile.id}/${crypto.randomUUID()}-${safe}`;
     const {error}=await supabase!.storage.from("equipment-images").upload(path,ready,{contentType:ready.type});
@@ -150,6 +129,6 @@ export default function EquipmentInventory({profile,canRespond}:{profile:Profile
 
     {selected&&editorId===null&&<div className="modal-backdrop" onClick={()=>setSelectedId(null)}><section className="ticket-modal equipment-detail" onClick={event=>event.stopPropagation()}><button className="icon-button modal-close" onClick={()=>setSelectedId(null)}><X/></button><div className="equipment-detail-hero">{selected.image_path?<EquipmentPhoto path={selected.image_path} alt={selected.label} className="equipment-detail-photo"/>:<span className="equipment-detail-icon">{(()=>{const Icon=equipmentIcons[selected.category];return <Icon/>;})()}</span>}<div><p className="eyebrow">{selected.category}</p><h2>{selected.label}</h2><p>{stores.find(store=>store.id===selected.store_id)?storeName(stores.find(store=>store.id===selected.store_id)!):"Store equipment"}</p></div></div><dl className="equipment-facts"><div><dt>Make</dt><dd>{selected.make||"Not entered"}</dd></div><div><dt>Model</dt><dd>{selected.model||"Not entered"}</dd></div><div><dt>Serial number</dt><dd>{selected.serial_number||"Not entered"}</dd></div></dl>{canManage&&<div className="button-row"><button className="button secondary" onClick={()=>beginEdit(selected)}><Pencil size={16}/>Edit details</button><button className="button secondary" disabled={saving} onClick={()=>void setActive(selected,!selected.active)}>{selected.active?"Archive":"Restore"}</button></div>}<div className="equipment-history"><div><p className="eyebrow">Maintenance log</p><h3>Service history</h3></div>{selected.maintenance_equipment_service_logs?.length?<div className="equipment-log-list">{selected.maintenance_equipment_service_logs.map(log=><article key={log.id}><time>{displayDate(log.service_date)}</time><p>{log.work_performed}</p><small>Recorded by {log.profiles?.full_name||"DASH user"} · {new Date(log.created_at).toLocaleString()}</small></article>)}</div>:<div className="equipment-log-empty">No maintenance work has been recorded yet.</div>}{canManage&&selected.active&&<form className="equipment-log-form" onSubmit={addServiceLog}><label>Work date<input type="date" required value={serviceDate} onChange={event=>setServiceDate(event.target.value)}/></label><label>Work performed<textarea required minLength={3} rows={3} placeholder="Describe the repair, maintenance, or parts replaced" value={workPerformed} onChange={event=>setWorkPerformed(event.target.value)}/></label><button className="button primary" disabled={saving}><Plus size={16}/>{saving?"Saving…":"Add maintenance entry"}</button></form>}</div></section></div>}
 
-    {editorId!==null&&<div className="modal-backdrop" onClick={()=>{if(!saving)setEditorId(null);}}><form className="ticket-modal equipment-editor" onSubmit={saveEquipment} onClick={event=>event.stopPropagation()}><button type="button" className="icon-button modal-close" disabled={saving} onClick={()=>setEditorId(null)}><X/></button><p className="eyebrow">{editorId==="new"?"New equipment":"Equipment details"}</p><h2>{editorId==="new"?"Add equipment":"Update equipment"}</h2><label>Equipment type<select value={draft.category} onChange={event=>setDraft({...draft,category:event.target.value as EquipmentCategory})}>{categories.map(category=><option key={category}>{category}</option>)}</select></label><label>Custom label<input required maxLength={120} placeholder="Example: Left Makeline" value={draft.label} onChange={event=>setDraft({...draft,label:event.target.value})}/><small>Use the name your team recognizes, such as Left Makeline or Main Oven.</small></label><div className="equipment-editor-grid"><label>Make<input maxLength={160} value={draft.make} onChange={event=>setDraft({...draft,make:event.target.value})}/></label><label>Model<input maxLength={160} value={draft.model} onChange={event=>setDraft({...draft,model:event.target.value})}/></label></div><label>Serial number<input maxLength={200} value={draft.serial_number} onChange={event=>setDraft({...draft,serial_number:event.target.value})}/></label><label>Equipment picture <small>(optional)</small><input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>setPhoto(event.target.files?.[0]??null)}/></label>{photo&&<div className="equipment-photo-ready"><ImagePlus size={17}/><span>{photo.name}</span><button type="button" className="icon-button" onClick={()=>{setPhoto(null);if(photoInput.current)photoInput.current.value="";}}><X size={16}/></button></div>}<button className="button primary full" disabled={saving||!draft.label.trim()}><Save size={17}/>{saving?"Saving…":"Save equipment"}</button></form></div>}
+    {editorId!==null&&<div className="modal-backdrop" onClick={()=>{if(!saving)setEditorId(null);}}><form className="ticket-modal equipment-editor" onSubmit={saveEquipment} onClick={event=>event.stopPropagation()}><button type="button" className="icon-button modal-close" disabled={saving} onClick={()=>setEditorId(null)}><X/></button><p className="eyebrow">{editorId==="new"?"New equipment":"Equipment details"}</p><h2>{editorId==="new"?"Add equipment":"Update equipment"}</h2><label>Equipment type<select value={draft.category} onChange={event=>setDraft({...draft,category:event.target.value as EquipmentCategory})}>{categories.map(category=><option key={category}>{category}</option>)}</select></label><label>Custom label<input required maxLength={120} placeholder="Example: Left Makeline" value={draft.label} onChange={event=>setDraft({...draft,label:event.target.value})}/><small>Use the name your team recognizes, such as Left Makeline or Main Oven.</small></label><div className="equipment-editor-grid"><label>Make<input maxLength={160} value={draft.make} onChange={event=>setDraft({...draft,make:event.target.value})}/></label><label>Model<input maxLength={160} value={draft.model} onChange={event=>setDraft({...draft,model:event.target.value})}/></label></div><label>Serial number<input maxLength={200} value={draft.serial_number} onChange={event=>setDraft({...draft,serial_number:event.target.value})}/></label><label>Equipment picture <small>(optional)</small><input ref={photoInput} type="file" accept={photoAccept} disabled={saving} onChange={event=>setPhoto(event.target.files?.[0]??null)}/></label>{photo&&<div className="equipment-photo-ready"><ImagePlus size={17}/><span>{photo.name}</span><button type="button" className="icon-button" onClick={()=>{setPhoto(null);if(photoInput.current)photoInput.current.value="";}}><X size={16}/></button></div>}{message && <p className="form-error" role="alert">{message}</p>}<button className="button primary full" disabled={saving||!draft.label.trim()}><Save size={17}/>{saving?"Saving…":"Save equipment"}</button></form></div>}
   </section>;
 }

@@ -11,6 +11,9 @@ importers:
       '@supabase/supabase-js':
         specifier: ^2.55.0
         version: 2.110.9
+      heic-to:
+        specifier: 1.6.7
+        version: 1.6.7
       html2canvas:
         specifier: ^1.4.1
         version: 1.4.1
@@ -1298,6 +1301,9 @@ packages:
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
     engines: {node: '>=8'}
+
+  heic-to@1.6.7:
+    resolution: {integrity: sha512-GCPYNl86u6eZ7mr2aa+uQB+PrQOVKSBYfH8esovr8kh2c6EYQSDYIJ6uhXSmM2hPC8PdBVJ/Trn0jnfM9H9gvg==}
 
   html2canvas@1.4.1:
     resolution: {integrity: sha512-fPU6BHNpsyIhr8yyMpTLLxAbkaK8ArIBcmZIRiBLiDhjeqvXolaEmDGmELFuX9I4xDcaKKcJl+TKZLqruBbmWA==}
@@ -2780,6 +2786,8 @@ snapshots:
   globals@15.15.0: {}
 
   has-flag@4.0.0: {}
+
+  heic-to@1.6.7: {}
 
   html2canvas@1.4.1:
     dependencies:
