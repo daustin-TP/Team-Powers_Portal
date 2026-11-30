@@ -123,7 +123,7 @@ function regionalPlanApplies(plan: RegionalPlan, weekStart: string, weekEnd: str
   return activeFrom <= weekEnd && (hasOpenWork || activeUntil >= weekStart);
 }
 
-export default function AreaSupervisorDashboard({ profile }: { profile: Profile }) {
+export default function AreaSupervisorDashboard({ profile, initialVisitId }: { profile: Profile; initialVisitId?: string | null }) {
   const isAdmin = profile.role === "admin";
   const [weekStart, setWeekStart] = useState(() => monday());
   const [supervisors, setSupervisors] = useState<Supervisor[]>([]);
@@ -155,6 +155,7 @@ export default function AreaSupervisorDashboard({ profile }: { profile: Profile 
   const [visitDirty, setVisitDirty] = useState(false);
   const [message, setMessage] = useState("");
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => {
+    if (initialVisitId) return "visits";
     const saved = window.sessionStorage.getItem("dashos:supervisor-workspace-view");
     return saved === "history" || saved === "visits" || saved === "expectations" ? saved : "current";
   });
@@ -516,7 +517,7 @@ export default function AreaSupervisorDashboard({ profile }: { profile: Profile 
       <button className={workspaceView === "expectations" ? "active" : ""} onClick={() => setWorkspaceView("expectations")}><BookOpenCheck size={18}/>Expectations</button>
     </nav>
     {message && <p className="inline-message">{message}</p>}
-    {workspaceView === "expectations" ? <AreaSupervisorExpectations/> : workspaceView === "visits" ? <div className="supervisor-workspace-embedded"><SupervisorVisitLog key={visitLogRequest.sequence} profile={profile} initialScheduleId={visitLogRequest.id}/></div> : workspaceView === "history" ? <section className="panel supervisor-plan-history">
+    {workspaceView === "expectations" ? <AreaSupervisorExpectations/> : workspaceView === "visits" ? <div className="supervisor-workspace-embedded"><SupervisorVisitLog key={visitLogRequest.sequence} profile={profile} initialScheduleId={visitLogRequest.id} initialVisitId={visitLogRequest.sequence === 0 ? initialVisitId : null}/></div> : workspaceView === "history" ? <section className="panel supervisor-plan-history">
       <div className="table-toolbar"><div><p className="eyebrow">Weekly planner history</p><h2>{supervisorName}’s prior weeks</h2><p>Open any saved week to review it or continue making updates.</p></div></div>
       {pastPlans.length ? <div className="supervisor-history-list">{pastPlans.map((item) => <article key={item.id}><div><strong>{dateLabel(item.week_start)}–{dateLabel(addIsoDays(item.week_start, 6))}</strong><span className={`status-pill ${item.status}`}>{item.status === "complete" ? "Complete" : "Live"}</span></div><p>{item.top_priorities || item.notes || "No priorities or notes were entered."}</p><small>Updated {new Date(item.updated_at).toLocaleString()}</small><button className="button secondary compact" onClick={() => { setWeekStart(item.week_start); setWorkspaceView("current"); }}>Open week</button></article>)}</div> : <div className="activity-empty">No saved weekly plans yet.</div>}
     </section> : loading ? <section className="panel activity-empty">Loading {supervisorName}’s weekly planner…</section> : <>

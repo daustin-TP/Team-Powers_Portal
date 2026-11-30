@@ -126,6 +126,10 @@ export default function App() {
   const resolvedAccount = useRef<string | null>(null);
   const [memberAccess, setMemberAccess] = useState<MemberAccess | null>(null);
   const [section, setSection] = useState<PortalSection>("home");
+  const [linkedVisitId] = useState(() => {
+    const link = new URLSearchParams(window.location.search).get("visit_log") ?? window.sessionStorage.getItem("dashos:visit-link");
+    return link && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(link) ? link : null;
+  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [recentSections, setRecentSections] = useState<PortalSection[]>([]);
   const [requestBadges, setRequestBadges] = useState<RequestBadges>({});
@@ -301,7 +305,9 @@ export default function App() {
       setRecentSections([]);
       setSection("home");
     }
-  }, [profile, visibleNavigation]);
+    window.sessionStorage.removeItem("dashos:visit-link");
+    if (linkedVisitId && ["supervisor", "admin"].includes(profile.role)) setSection("supervisor-dashboard");
+  }, [profile, visibleNavigation, linkedVisitId]);
 
   const signOut = async () => {
     authRequestId.current += 1;
@@ -368,7 +374,7 @@ export default function App() {
     kpi: <KPITracker profile={profile} />,
     labor: <LaborManagement profile={profile} />,
     calendar: <OperationsCalendar profile={profile} onOpenVisitLog={(scheduleId)=>{window.sessionStorage.setItem('dashos:visit-schedule',scheduleId);window.sessionStorage.setItem('dashos:supervisor-workspace-view','visits');selectSection('supervisor-dashboard');}} />,
-    "supervisor-dashboard": <AreaSupervisorDashboard profile={profile} />,
+    "supervisor-dashboard": <AreaSupervisorDashboard profile={profile} initialVisitId={linkedVisitId} />,
     "visit-log": <SupervisorVisitLog profile={profile} initialScheduleId={window.sessionStorage.getItem('dashos:visit-schedule')} />,
     hr: <HumanResources profile={profile} />,
     evaluations: <TeamEvaluations profile={profile} />,

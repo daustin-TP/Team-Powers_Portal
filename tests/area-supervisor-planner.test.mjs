@@ -65,7 +65,7 @@ test("cut tests are per-store checklist evidence rather than scheduled visits", 
 });
 
 test("Director-authored visit forms are available as sectioned digital templates", () => {
-  const templates = readFileSync(new URL("../src/components/VisitTemplateForm.tsx", import.meta.url), "utf8");
+  const templates = readFileSync(new URL("../supabase/functions/_shared/visitTemplates.ts", import.meta.url), "utf8");
   const log = readFileSync(new URL("../src/components/SupervisorVisitLog.tsx", import.meta.url), "utf8");
   for (const label of ["Game Day Sheet", "Opening Visit Evaluation", "Closing Visit Evaluation", "Observation of the Rush"]) assert.match(templates, new RegExp(label));
   assert.match(log, /templateForVisit/);

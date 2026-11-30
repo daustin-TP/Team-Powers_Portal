@@ -12,6 +12,8 @@ export default function Login() {
     if (!supabase) return;
     setSubmitting(true);
     setMessage("");
+    const visitLink = new URLSearchParams(window.location.search).get("visit_log");
+    if (visitLink) window.sessionStorage.setItem("dashos:visit-link", visitLink);
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo: window.location.origin },
