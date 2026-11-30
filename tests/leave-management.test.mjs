@@ -9,6 +9,7 @@ const edge = read("../supabase/functions/payroll/index.ts");
 const leaveUi = read("../src/components/LeaveManagement.tsx");
 const scheduler = read("../src/components/LaborManagement.tsx");
 const payroll = read("../src/components/PayrollCenter.tsx");
+const payrollSnapshot = read("../supabase/migrations/20261130223000_include_approved_leave_in_payroll.sql");
 
 test("leave balances reserve pending requests and consume approved requests", () => {
   assert.match(migration, /status in \('pending','approved'\)/);
@@ -33,9 +34,16 @@ test("leave requests support exact half days, remaining balances, and explicit a
 });
 
 test("approved requests enter payroll once using their source request id", () => {
-  assert.match(payroll, /source_request_id/);
-  assert.match(payroll, /leaveHoursForPeriod/);
-  assert.match(payroll, /PTO \/ Vacation/);
+  assert.match(payroll, /Approved leave included automatically/);
+  assert.match(payroll, /filter\(entry=>!entry\.source_request_id\)/);
+  assert.match(payrollSnapshot, /r\.status = 'approved'/);
+  assert.match(payrollSnapshot, /greatest\(r\.start_date, payroll_due - 14\)/);
+  assert.match(payrollSnapshot, /least\(r\.end_date, payroll_due - 1\)/);
+  assert.match(payrollSnapshot, /'leave_kind', kind/);
+  assert.match(payrollSnapshot, /'source_request_id', id/);
+  assert.match(payrollSnapshot, /coalesce\(item\.value->>'source_request_id', ''\) = ''/);
+  assert.match(payrollSnapshot, /'ADMIN', entries/);
+  assert.match(payrollSnapshot, /public\.payroll_cycle_snapshot\(new\.due_date, true\)/);
 });
 
 test("direct database access to leave actions is service-only", () => {

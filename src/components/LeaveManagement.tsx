@@ -125,7 +125,7 @@ export default function LeaveManagement({profile,storeId,onAvailabilityChanged}:
         <div className="leave-request-summary"><Umbrella size={18}/><span><strong>{requestedHours} requested hour{requestedHours===1?"":"s"}</strong><small>{available} {form.kind} hours currently available</small></span></div>
         {selected?.subject==="member"&&selected.can_auto_approve&&<label className="check-row"><input type="checkbox" checked={form.approve_now} onChange={event=>setForm({...form,approve_now:event.target.checked})}/><span><strong>Approve this request now</strong><small>Leave unchecked to reserve the hours and leave the request pending.</small></span></label>}
         {selected?.subject==="member"&&!selected.can_auto_approve&&<p className="leave-routing-note"><ShieldCheck size={16}/>This request will remain pending for the appropriate Area Supervisor or administrator.</p>}
-        {selected?.subject==="profile"&&<p className="leave-routing-note"><ShieldCheck size={16}/>Above-store time off is recorded as a notification; no approval email is sent.</p>}
+        {selected?.subject==="profile"&&<p className="leave-routing-note"><ShieldCheck size={16}/>Above-store time off is recorded as a notification and included under ADMIN in the applicable payroll.</p>}
         <label>Notes <span className="optional-label">Optional</span><textarea rows={3} maxLength={2000} value={form.note} onChange={event=>setForm({...form,note:event.target.value})}/></label>
         <button className="button primary" disabled={busy||!selected||requestedHours<=0}>{busy?"Saving…":"Submit request"}</button>
       </form>

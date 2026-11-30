@@ -1,10 +1,11 @@
 import { createClient } from "npm:@supabase/supabase-js@2.110.9";
-import { emailBody, emailHtml, reminderBody, validCycle, validateEntries } from "./model.ts";
+import { emailBody, emailHtml, reminderBody, validCycle, validateEntries, type Entry } from "./model.ts";
 import { checkEmailConnection, emailConfig, emailDeliveryFailure, sendEmailMessage } from "./email.ts";
 
 const headers = { "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods":"POST, OPTIONS", "Content-Type":"application/json" };
 const json = (data: unknown, status=200) => new Response(JSON.stringify(data), {status,headers});
 const check = (r: {error: unknown}) => { if (r.error) throw Error("The payroll database could not complete the request."); };
+type PayrollSnapshot = { store_id?: string | null; store_name: string; entries: Entry[] }[];
 export async function handlePayroll(req: Request) {
   if (req.method==="OPTIONS") return new Response("ok",{headers});
   if (req.method!=="POST") return json({error:"Method not allowed"},405);
@@ -134,11 +135,16 @@ export async function handlePayroll(req: Request) {
       if(!p.email)return json({error:"Your DASH account does not have a delivery email address."},400);
       const latestCycle=await db.from("payroll_cycles").select("due_date").eq("status","approved").order("due_date",{ascending:false}).limit(1).maybeSingle();check(latestCycle);
       if(!latestCycle.data?.due_date)return json({error:"No approved payroll cycle is available for a layout test."},404);
-      const submissions=await db.from("payroll_submissions").select("store_name,entries").eq("due_date",latestCycle.data.due_date).eq("status","approved").order("store_name");check(submissions);
-      if(!submissions.data?.length)return json({error:"The latest approved payroll cycle has no approved store submissions."},404);
       const dueDate=String(latestCycle.data.due_date);
+      const frozen=await db.from("payroll_email_outbox").select("payload").eq("due_date",dueDate).eq("kind","payroll").maybeSingle();check(frozen);
+      let submissions: PayrollSnapshot | undefined = frozen.data?.payload?.submissions;
+      if (!submissions) {
+        const approved=await db.from("payroll_submissions").select("store_name,entries").eq("due_date",dueDate).eq("status","approved").order("store_name");check(approved);
+        submissions=approved.data??[];
+      }
+      if(!submissions.length)return json({error:"The latest approved payroll cycle has no approved submissions."},404);
       const subject=`TEST — Payroll layout — ${dueDate}`;
-      const text=`TEST EMAIL — REVIEW ONLY\nThis message uses the most recent approved payroll information. It does not reopen or change that payroll cycle.\n\n${emailBody(dueDate,submissions.data)}`;
+      const text=`TEST EMAIL — REVIEW ONLY\nThis message uses the most recent approved payroll information. It does not reopen or change that payroll cycle.\n\n${emailBody(dueDate,submissions)}`;
       const providerId=await sendEmailMessage(email,{id:`payroll-layout-test:${p.id}:${crypto.randomUUID()}`,to:p.email,subject,text,html:emailHtml(subject,text,Deno.env.get("DASH_OS_URL")?.trim()||"https://team-powers-portal.daustin-15d.workers.dev/"),fromName:"DASH-OS Payroll"});
       return json({ok:true,recipient:p.email,due_date:dueDate,provider_id:providerId});
     }
@@ -178,7 +184,11 @@ export async function handlePayroll(req: Request) {
     }
     if(body.action!=="load"){
       if(!["save","review","approve_cycle","time_off","time_off_review"].includes(body.action))return json({error:"Unknown action"},400);
-      if(body.action==="save")body.entries=validateEntries(body.entries,body.status==="submitted",body.due_date,p.role);
+      if(body.action==="save"){
+        // Approved requests are included by the server. Older clients may still send their generated copies.
+        if (Array.isArray(body.entries)) body.entries=body.entries.filter((entry: Entry) => !entry?.source_request_id);
+        body.entries=validateEntries(body.entries,body.status==="submitted",body.due_date,p.role);
+      }
       if(body.action==="time_off"){
         if(!["PTO","Vacation"].includes(body.kind) || !(Number(body.hours)>0) || Number(body.hours)>999999 || !body.start_date || !body.end_date || body.end_date<body.start_date || String(body.note??"").length>2000)throw Error("Enter valid time-off dates and hours.");
       }
@@ -195,17 +205,28 @@ export async function handlePayroll(req: Request) {
     }
     const ensured=await db.rpc("payroll_action",{actor:p.id,action:"ensure",payload:body});check(ensured);
     const cycle=ensured.data;
-    const [st,su,tr,out]=await Promise.all([
+    const [st,su,tr,out,snapshotResult]=await Promise.all([
       db.from("stores").select("id,name,store_number").in("id",cycle.store_ids).order("name"),
       db.from("payroll_submissions").select("*").eq("due_date",body.due_date),
       db.from("payroll_time_off").select("*").order("start_date",{ascending:false}).limit(1000),
-      p.role==="admin"?db.from("payroll_email_outbox").select("id,kind,recipient,status,sent_at,last_error").eq("due_date",body.due_date):Promise.resolve({data:[],error:null})
+      p.role==="admin"?db.from("payroll_email_outbox").select("id,kind,recipient,status,sent_at,last_error").eq("due_date",body.due_date):Promise.resolve({data:[],error:null}),
+      cycle.status==="approved"
+        ? db.from("payroll_email_outbox").select("payload").eq("due_date",body.due_date).eq("kind","payroll").maybeSingle()
+        : db.rpc("payroll_cycle_snapshot",{payroll_due:body.due_date})
     ]);
-    [st,su,tr,out].forEach(check);
+    [st,su,tr,out,snapshotResult].forEach(check);
     const stores=(st.data??[]).filter(s=>p.role==="admin" || assigned.has(s.id));
     const ids=new Set(stores.map(s=>s.id));
-    return json({ok:true,cycle,stores,submissions:(su.data??[]).filter(s=>ids.has(s.store_id)),requests:(tr.data??[]).filter(canSeeRequest).map(r=>({...r,can_review:canReviewRequest(r)})),emails:out.data,email_ready:emailReady,
-      preview:p.role==="admin"?emailBody(body.due_date,su.data??[]):null});
+    const snapshot: PayrollSnapshot = cycle.status === "approved"
+      ? snapshotResult.data?.payload?.submissions ?? su.data ?? []
+      : snapshotResult.data ?? [];
+    const approved_leave = snapshot.flatMap(group => {
+      const storeId = group.store_id === undefined ? stores.find(store => store.name === group.store_name)?.id : group.store_id;
+      if (!storeId || !ids.has(storeId)) return [];
+      return group.entries.filter(entry => entry.source_request_id).map(entry => ({ store_id: storeId, entry }));
+    });
+    return json({ok:true,cycle,stores,submissions:(su.data??[]).filter(s=>ids.has(s.store_id)),approved_leave,requests:(tr.data??[]).filter(canSeeRequest).map(r=>({...r,can_review:canReviewRequest(r)})),emails:out.data,email_ready:emailReady,
+      preview:p.role==="admin"?emailBody(body.due_date,snapshot):null});
   }catch(error){
     return json({error:error instanceof Error?error.message:"Payroll request failed."},400);
   }

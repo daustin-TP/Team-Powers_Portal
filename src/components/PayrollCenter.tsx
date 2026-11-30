@@ -8,12 +8,10 @@ import { addDays, currentCycle, sections, type Entry } from "../../supabase/func
 type Store={id:string;name:string};
 type Submission={id:string;store_id:string;store_name:string;entries:Entry[];confirmed_sections:string[];status:string;review_note:string;submitted_at:string|null};
 type TimeOff={id:string;requester_id:string;requester_name:string;requester_role:string;store_id:string|null;kind:string;start_date:string;end_date:string;hours:number;status:string;review_note:string;note:string;can_review:boolean;member_id:string|null;day_portion:string|null;source_request_id?:string};
-type Data={cycle:{status:string};stores:Store[];submissions:Submission[];requests:TimeOff[];emails:{id:string;kind:string;recipient:string;status:string;last_error:string|null}[];email_ready:boolean;preview:string};
+type Data={cycle:{status:string};stores:Store[];submissions:Submission[];requests:TimeOff[];approved_leave:{store_id:string;entry:Entry}[];emails:{id:string;kind:string;recipient:string;status:string;last_error:string|null}[];email_ready:boolean;preview:string};
 type AutoSaveSnapshot={due_date:string;action:"save";store_id:string;entries:Entry[];confirmed_sections:string[];status:"draft"};
 type AutoSaveState="idle"|"pending"|"saving"|"saved"|"error";
-const blank=(section:string,_due=""):Entry=>({section,type:sections.find(s=>s.key===section)!.types[0],employee:"",employee_id:"",effective_date:"",end_date:"",day_portion:"Full day",position:"",new_position:"",new_name:"",new_address:"",amount:"",hours:"",acknowledged:false,details:"",attachment_path:"",attachment_name:"",attachment_type:"",source_request_id:""});
-const inclusiveDays=(start:string,end:string)=>Math.max(1,Math.round((new Date(`${end}T12:00:00`).getTime()-new Date(`${start}T12:00:00`).getTime())/86400000)+1);
-const leaveHoursForPeriod=(request:TimeOff,start:string,end:string)=>request.day_portion==="full"?inclusiveDays(start,end)*8:request.day_portion==="half"?inclusiveDays(start,end)*4:Number(request.hours||0);
+const blank=(section:string,_due=""):Entry=>({section,type:sections.find(s=>s.key===section)!.types[0],employee:"",employee_id:"",effective_date:"",end_date:"",day_portion:"Full day",leave_kind:"",position:"",new_position:"",new_name:"",new_address:"",amount:"",hours:"",acknowledged:false,details:"",attachment_path:"",attachment_name:"",attachment_type:"",source_request_id:""});
 export default function PayrollCenter({profile}:{profile:Profile}){
   const [due,setDue]=useState(currentCycle),[store,setStore]=useState(""),[data,setData]=useState<Data|null>(null);
   const [entries,setEntries]=useState<Entry[]>([]),[confirmed,setConfirmed]=useState<string[]>([]),[dirty,setDirty]=useState(false);
@@ -27,6 +25,8 @@ export default function PayrollCenter({profile}:{profile:Profile}){
   const visibleSections=sections.filter(section=>section.key!=="recognition"||leadership);
   const requiredSectionKeys=visibleSections.map(section=>section.key);
   const selected=data?.submissions.find(s=>s.store_id===store);
+  const approvedLeave=(data?.approved_leave??[]).filter(item=>item.store_id===store).map(item=>item.entry);
+  const hasChanges=entries.length>0||approvedLeave.length>0;
   const locked=data?.cycle.status==="approved" || ["submitted","approved"].includes(selected?.status??"");
   async function call(body:Record<string,unknown>){
     if(!supabase)throw Error("Payroll requires a signed-in live account.");
@@ -42,7 +42,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
   async function load(){
     const request=++seq.current;setLoading(true);setMessage("");
     if(!supabase){
-      setData({cycle:{status:"open"},stores:[{id:"preview",name:"Example store (preview)"}],submissions:[],requests:[],emails:[],email_ready:false,preview:"The approved email will be separated by LLC, then category, then store."});
+      setData({cycle:{status:"open"},stores:[{id:"preview",name:"Example store (preview)"}],submissions:[],requests:[],approved_leave:[],emails:[],email_ready:false,preview:"The approved email will be separated by LLC, then category, then store."});
       setStore("preview");setLoading(false);setMessage("Preview only: sign in to the live portal to save payroll or submit requests.");return;
     }
     try{const next=await call({action:"load"});if(seq.current!==request)return;setData(next);setStore(s=>next.stores.some((x:Store)=>x.id===s)?s:next.stores[0]?.id??"");}
@@ -50,7 +50,21 @@ export default function PayrollCenter({profile}:{profile:Profile}){
     finally{if(seq.current===request)setLoading(false);}
   }
   useEffect(()=>{void load();return()=>{seq.current++;};},[due,profile.id]);
-  useEffect(()=>{const savedEntries=selected?.entries??[];const savedConfirmed=selected?.confirmed_sections??[];const periodStart=addDays(due,-14),periodEnd=addDays(due,-1);const approvedLeave=(data?.requests??[]).filter(request=>request.store_id===store&&request.status==="approved"&&request.start_date<=periodEnd&&request.end_date>=periodStart);const generated=approvedLeave.filter(request=>!savedEntries.some(entry=>entry.source_request_id===request.id)).map(request=>{const start=request.start_date<periodStart?periodStart:request.start_date,end=request.end_date>periodEnd?periodEnd:request.end_date;return {...blank("pay",due),type:"PTO / Vacation",employee:request.requester_name,employee_id:request.member_id??"",effective_date:start,end_date:end,day_portion:request.day_portion==="full"?"Full day":"Half day",hours:String(leaveHoursForPeriod(request,start,end)),details:`${request.kind} approved in DASH-OS.${request.note?` ${request.note}`:""}`,source_request_id:request.id};});const combined=[...savedEntries,...generated];const migratedConfirmed=selected&&["submitted","approved"].includes(selected.status)&&!savedConfirmed.includes("additional")?[...savedConfirmed,"additional"]:savedConfirmed;setEntries(combined.map(entry=>{const normalizedSection=entry.type==="Additional Payroll Update"?"additional":entry.section;return {...blank(normalizedSection,due),...entry,section:normalizedSection,acknowledged:Boolean(entry.acknowledged)};}));setConfirmed(migratedConfirmed);setNoChanges(Boolean(selected&&combined.length===0&&requiredSectionKeys.every(key=>migratedConfirmed.includes(key))));setReview(selected?.review_note??"");setDirty(false);setAutoSaveState("idle");},[store,data,due]);
+  useEffect(()=>{
+    const savedEntries=(selected?.entries??[]).filter(entry=>!entry.source_request_id);
+    const savedConfirmed=selected?.confirmed_sections??[];
+    const migratedConfirmed=selected&&["submitted","approved"].includes(selected.status)&&!savedConfirmed.includes("additional")
+      ? [...savedConfirmed,"additional"] : savedConfirmed;
+    setEntries(savedEntries.map(entry=>{
+      const section=entry.type==="Additional Payroll Update"?"additional":entry.section;
+      return {...blank(section,due),...entry,section,acknowledged:Boolean(entry.acknowledged)};
+    }));
+    setConfirmed(migratedConfirmed);
+    setNoChanges(Boolean(selected&&!savedEntries.length&&!approvedLeave.length&&requiredSectionKeys.every(key=>migratedConfirmed.includes(key))));
+    setReview(selected?.review_note??"");
+    setDirty(false);
+    setAutoSaveState("idle");
+  },[store,data,due]);
   useEffect(()=>{const warn=(e:BeforeUnloadEvent)=>{if(dirty){e.preventDefault();e.returnValue="";}};window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn);},[dirty]);
   useEffect(()=>{
     if(autoSaveTimer.current)clearTimeout(autoSaveTimer.current);
@@ -143,7 +157,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
       <div className="payroll-fields">
         <label>Update type<select value={entry.type} onChange={e=>changeType(index,e.target.value)}>{sections.find(s=>s.key===entry.section)!.types.map(t=><option key={t}>{t}</option>)}</select></label>
         <label>Team member name <small>{descriptionRequired?"Optional when the update applies to the store or payroll generally":"Exactly as shown in payroll"}</small><input value={entry.employee} onChange={e=>update(index,"employee",e.target.value)}/></label>
-        {entry.type==="PTO / Vacation"&&<><label>First day taken off<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>Last day taken off<input type="date" min={entry.effective_date} value={entry.end_date} onChange={e=>update(index,"end_date",e.target.value)}/></label><label>Time used<select value={entry.day_portion} onChange={e=>update(index,"day_portion",e.target.value)}><option>Full day</option><option>Half day</option></select></label></>}
+        {entry.type==="PTO / Vacation"&&<><label>Leave type<select required value={entry.leave_kind??""} onChange={e=>update(index,"leave_kind",e.target.value)}><option value="">Choose PTO or Vacation</option><option>PTO</option><option>Vacation</option></select></label><label>First day taken off<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>Last day taken off<input type="date" min={entry.effective_date} value={entry.end_date} onChange={e=>update(index,"end_date",e.target.value)}/></label><label>Time used<select value={entry.day_portion} onChange={e=>update(index,"day_portion",e.target.value)}><option>Full day</option><option>Half day</option></select></label></>}
         {entry.type==="Position Change / Promotion"&&<><label>New position<input value={entry.new_position} onChange={e=>update(index,"new_position",e.target.value)}/></label><label>Effective date<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>New hourly rate ($)<input type="number" min="0" step=".01" value={entry.amount} onChange={e=>update(index,"amount",e.target.value)}/></label></>}
         {entry.type==="Pay Rate Change"&&<><label>Position being changed<input value={entry.position} onChange={e=>update(index,"position",e.target.value)}/></label><label>Effective pay-period start<select value={entry.effective_date||due} onChange={e=>update(index,"effective_date",e.target.value)}><option value={due}>{due} (payroll Monday)</option><option value={addDays(due,-14)}>{addDays(due,-14)} (current period start)</option></select></label><label>New hourly rate ($)<input type="number" min="0" step=".01" value={entry.amount} onChange={e=>update(index,"amount",e.target.value)}/></label></>}
         {entry.type==="Additional Hours"&&<><label>Date worked<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>Hours to add <small>Decimal hours allowed, such as 2.5</small><input type="number" min=".01" step=".01" value={entry.hours} onChange={e=>update(index,"hours",e.target.value)}/></label><label>Position for the hours<input value={entry.position} onChange={e=>update(index,"position",e.target.value)}/></label></>}
@@ -162,7 +176,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
     </>;
   }
   function toggleNoChanges(checked:boolean){
-    if(checked&&entries.length){setMessage("Remove the payroll entries before reporting no changes for this period.");return;}
+    if(checked&&hasChanges){setMessage("This payroll already includes updates or approved leave.");return;}
     setNoChanges(checked);
     if(checked)setConfirmed(requiredSectionKeys);
     setDirty(true);
@@ -199,6 +213,9 @@ export default function PayrollCenter({profile}:{profile:Profile}){
           {visibleSections.map(section=><fieldset key={section.key} disabled={locked||busy}>
             <legend>{section.title}</legend>
             {section.key==="recognition"&&<div className="payroll-security-note"><strong>Management bonus reminder</strong><span>All bonuses are reviewed before submission. Enter bonuses here only as a reminder to payroll when they are due. For OA or Food Safety bonuses, include the Manager in Charge at the time of the evaluation.</span></div>}
+            {section.key==="pay"&&approvedLeave.length>0&&<div className="payroll-entry"><h3>Approved leave included automatically</h3>
+              {approvedLeave.map(entry=><p key={entry.source_request_id}><strong>{entry.employee} · {entry.leave_kind || /^(PTO|Vacation) approved in DASH-OS/.exec(entry.details??"")?.[1] || "Leave"}</strong> · {entry.hours} hours · {entry.effective_date}{entry.end_date&&entry.end_date!==entry.effective_date?` through ${entry.end_date}`:""}</p>)}
+            </div>}
             {entries.map((entry,index)=>entry.section!==section.key?null:<div className="payroll-entry" key={index}>
               {entryFields(entry,index)}
               <button type="button" className="button secondary" onClick={()=>{setEntries(es=>es.filter((_,i)=>i!==index));setDirty(true);}}>Remove entry</button>
@@ -206,20 +223,20 @@ export default function PayrollCenter({profile}:{profile:Profile}){
             <button className="button secondary" onClick={()=>{setNoChanges(false);setEntries(es=>[...es,blank(section.key,due)]);setDirty(true);}}>Add entry</button>
             <label className="check-row"><input type="checkbox" checked={confirmed.includes(section.key)} onChange={e=>{setConfirmed(c=>e.target.checked?[...c,section.key]:c.filter(k=>k!==section.key));setDirty(true);}}/><span>I reviewed this section; all changes are entered, or there are no changes.</span></label>
           </fieldset>)}
-          {!locked&&<div className="payroll-submit-row"><label className={`check-row payroll-no-changes ${noChanges?"selected":""}`}><input type="checkbox" checked={noChanges} disabled={busy||entries.length>0} onChange={e=>toggleNoChanges(e.target.checked)}/><span><strong>No Payroll Changes this Period.</strong><small>{entries.length?"Remove all entries to use this option.":"Checking this confirms every payroll section has been reviewed."}</small></span></label><div className="button-row"><button className="button secondary" disabled={busy} onClick={()=>void mutate({action:"save",store_id:store,entries,confirmed_sections:leadership?confirmed:[...new Set([...confirmed,"recognition"])],status:"draft"},"Draft saved.")}>Save draft</button><button className="button primary" disabled={busy||requiredSectionKeys.some(key=>!confirmed.includes(key))||(entries.length===0&&!noChanges)} onClick={submitPayroll}>Submit payroll</button></div></div>}
+          {!locked&&<div className="payroll-submit-row"><label className={`check-row payroll-no-changes ${noChanges?"selected":""}`}><input type="checkbox" checked={noChanges} disabled={busy||hasChanges} onChange={e=>toggleNoChanges(e.target.checked)}/><span><strong>No Payroll Changes this Period.</strong><small>{hasChanges?"This payroll includes updates or approved leave.":"Checking this confirms every payroll section has been reviewed."}</small></span></label><div className="button-row"><button className="button secondary" disabled={busy} onClick={()=>void mutate({action:"save",store_id:store,entries,confirmed_sections:leadership?confirmed:[...new Set([...confirmed,"recognition"])],status:"draft"},"Draft saved.")}>Save draft</button><button className="button primary" disabled={busy||requiredSectionKeys.some(key=>!confirmed.includes(key))||(!hasChanges&&!noChanges)} onClick={submitPayroll}>Submit payroll</button></div></div>}
           {admin&&data.cycle.status==="open"&&["submitted","approved"].includes(selected?.status??"")&&<div className="payroll-review"><label>Review / correction note<textarea value={review} onChange={e=>setReview(e.target.value)}/></label><div className="button-row"><button className="button secondary" disabled={busy||!review.trim()} onClick={()=>void mutate({action:"review",store_id:store,status:"returned",review_note:review},"Returned to the GM for correction.")}>Return for correction</button><button className="button primary" disabled={busy||selected?.status==="approved"} onClick={()=>void mutate({action:"review",store_id:store,status:"approved",review_note:review},"Store approved. The cycle email waits for final approval.")}>Approve store</button></div></div>}
         </>}
       </section>}
       {tab==="review"&&<section className="panel payroll-form"><h2>Cycle {data.cycle.status}</h2><p>{counts.submitted} of {data.stores.length} stores submitted · {counts.approved} individually approved</p>
         {data.stores.map(s=>{const sub=data.submissions.find(x=>x.store_id===s.id);return <div className="payroll-status-row" key={s.id}><strong>{s.name}</strong><span>{sub?.status??"Not submitted"}</span><button className="button secondary" onClick={()=>{if(leaveDraft()){setStore(s.id);setTab("submission");}}}>Review</button></div>;})}
-        {admin&&<><div className="button-row"><button className="button secondary" disabled={busy} onClick={()=>void checkEmail()}>Check email connection</button><button className="button secondary" disabled={busy||!data.email_ready} onClick={()=>void sendLayoutTest()}>{busy?"Working…":"Send latest payroll layout test to me"}</button><span>{data.email_ready?"Email sender configured":"Email sender not configured"}</span></div><details><summary>Preview copy-ready payroll email</summary><p>The delivered message is organized by LLC and category. Complete bracketed admin placeholders before forwarding it to payroll.</p><pre className="payroll-email-preview">{data.preview}</pre></details>
+        {admin&&<><div className="button-row"><button className="button secondary" disabled={busy} onClick={()=>void checkEmail()}>Check email connection</button><button className="button secondary" disabled={busy||!data.email_ready} onClick={()=>void sendLayoutTest()}>{busy?"Working…":"Send latest payroll layout test to me"}</button><span>{data.email_ready?"Email sender configured":"Email sender not configured"}</span></div><details><summary>Preview copy-ready payroll email</summary><p>The delivered message is organized by LLC and category, with above-store payroll under ADMIN. Complete bracketed admin placeholders before forwarding it to payroll.</p><pre className="payroll-email-preview">{data.preview}</pre></details>
           <p>Final approval approves every submitted store, locks the entire cycle, and queues one combined email. Missing, draft, or returned stores will block approval.</p>
           <button className="button primary" disabled={busy||data.cycle.status!=="open"||!data.stores.length||counts.submitted!==data.stores.length} onClick={()=>{if(window.confirm(`Approve all ${data.stores.length} submitted stores, lock this payroll cycle, and queue the combined payroll email?`))void mutate({action:"approve_cycle"},"All store submissions approved and the payroll cycle was locked. See email status below.");}}>Approve all submitted stores & queue email</button>
           {data.emails.map(e=><p key={e.id}>{e.kind==="payroll"?"Combined payroll":"GM reminder"} → {e.recipient}: <strong>{e.status==="sent"?"Accepted by email provider":e.status}</strong>{e.status==="queued"?" — sends automatically within about five minutes":""}{e.last_error?` — ${e.last_error}`:""}</p>)}
           {data.emails.some(e=>e.kind==="payroll"&&e.status==="queued")&&<button className="button primary" disabled={busy} onClick={()=>void sendQueuedPayroll()}>{busy?"Sending…":"Send queued payroll email now"}</button>}
         </>}
       </section>}
-      {tab==="leave"&&<section className="panel payroll-form"><h2>PTO / Vacation requests</h2><p>Your request appears on the Team calendar immediately as pending. Approved time off must also be included in the applicable store payroll submission. This tracks requests, not accrued leave balances.</p>
+      {tab==="leave"&&<section className="panel payroll-form"><h2>PTO / Vacation requests</h2><p>Your request appears on the Team calendar immediately as pending. Approved time off is included automatically in the matching payroll period.</p>
         <form onSubmit={e=>{e.preventDefault();void mutate({action:"time_off",...leave,store_id:store||null},"Request submitted and added to the Team calendar.");}}>
           <div className="payroll-fields">
             <label>Store<select value={store} onChange={e=>{if(leaveDraft())setStore(e.target.value);}}>{profile.role!=="manager"&&<option value="">Leadership / no store</option>}{data.stores.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>

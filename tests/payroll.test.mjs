@@ -51,6 +51,23 @@ test('one email groups by LLC, category, and store without empty-category filler
   const miscellaneous=m.emailBody('2026-11-02',[{store_name:'Algood',entries:[{section:'pay',type:'Additional Payroll Update',employee:'',effective_date:'',details:'Correct duplicate payroll entry.'}]}]);
   assert.match(miscellaneous,/ADDITIONAL PAYROLL UPDATES[\s\S]*General payroll update[\s\S]*Description: Correct duplicate payroll entry\./);
 });
+test('PTO and Vacation require an explicit kind and above-store leave uses one ADMIN header',()=>{
+  const entry={section:'pay',type:'PTO / Vacation',employee:'Supervisor Example',effective_date:'2027-01-04',end_date:'2027-01-05',day_portion:'Half day',hours:'8'};
+  assert.throws(()=>m.validateEntries([entry]),/choose PTO or Vacation/);
+  assert.equal(m.validateEntries([{...entry,leave_kind:'Vacation'}])[0].leave_kind,'Vacation');
+  assert.equal(m.validateEntries([{...entry,leave_kind:'PTO'}])[0].leave_kind,'PTO');
+  const text=m.emailBody('2027-01-11',[
+    {store_name:'ADMIN',entries:[{...entry,leave_kind:'Vacation'}]},
+    {store_name:'Operations',entries:[{...entry,employee:'Admin Example',leave_kind:'PTO'}]},
+    {store_name:'Smithville',entries:[{...entry,employee:'GM Example',leave_kind:'PTO'}]},
+  ]);
+  assert.equal(text.match(/^ADMIN$/gm)?.length,1);
+  assert.match(text,/SMITHVILLE\n• GM Example\n  Leave type: PTO/);
+  assert.match(text,/ADMIN\n=====\n\nPTO \/ VACATION\n• Supervisor Example\n  Leave type: Vacation/);
+  assert.match(text,/• Admin Example\n  Leave type: PTO/);
+  assert.match(m.emailHtml('Payroll',text,'https://dash.example/'),/font-size:20px[^>]*>ADMIN</);
+  assert.doesNotMatch(text,/LLC NOT ASSIGNED|OPERATIONS/);
+});
 test('sensitive payroll categories include editable admin placeholders',()=>{
   const entries=[
     {section:'information',type:'Direct Deposit Update',employee:'Direct Test',employee_id:'',effective_date:'',amount:'',hours:'',details:'',acknowledged:true},
