@@ -157,6 +157,7 @@ test("period actions appear in Area Focus and can be linked to a visit and updat
   assert.match(component, /<KPIPeriodAreaFocus/);
   assert.match(periods, /kpi_period_actions/);
   assert.match(periods, /Planned visit/);
-  assert.match(periods, /Save follow-up/);
+  assert.match(periods, /Action taken/);
+  assert.match(periods, /Save response/);
   assert.match(periods, /schedule_id:visit \|\| null/);
 });

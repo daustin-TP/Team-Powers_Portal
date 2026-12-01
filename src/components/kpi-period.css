@@ -3,6 +3,8 @@
 .kpi-period small { display: block; color: var(--muted, #526d84); }
 .period-heading,.period-controls { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: end; }
 .period-heading { justify-content: space-between; }
+.period-area-section { display: grid; gap: 12px; min-width: 0; scroll-margin-top: 12px; }
+.period-area-section .period-heading label { display: grid; gap: 4px; }
 .period-controls label { display: grid; gap: 3px; }
 .period-controls .kpi-status { min-width: auto; }
 .period-matrix { container-type: inline-size; }
@@ -32,5 +34,7 @@
 .period-callouts > div > small { color: inherit; }
 .period-field-action form { margin-top: 9px; }
 .period-field-action p { overflow-wrap: anywhere; }
+.period-form .period-action-check { display: flex; align-items: center; gap: 8px; justify-self: start; }
+.period-action-check input { width: auto; margin: 0; }
 .kpi-period td .button { margin-top: 5px; }
 .kpi-history-toggle { align-self: flex-start; margin: 8px 0; }

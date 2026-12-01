@@ -130,7 +130,7 @@ function Opportunities({rows,onAssign}: {rows:ScoreRow[]; onAssign?:(row:ScoreRo
       return <td key={index}>{first.distance !== null && first.distance > 1e-8 ? <>
         <strong>{first.metric.label}</strong><small>{format(first.metric,first.actual)} against {format(first.metric,first.target)} {first.baseline?.targetLabel?.toLowerCase() ?? 'commitment'}</small>
         {first.baseline?.source && <small>{first.baseline.source}</small>}
-        {onAssign && <button className="button secondary" onClick={() => onAssign(row,first.metric.key)}>Draft action</button>}
+        {onAssign && <button className="button secondary" onClick={() => onAssign(row,first.metric.key)}>Add note</button>}
       </> : <small>{group.every(item => item.distance !== null) ? 'On goal' : 'Awaiting results or commitments'}</small>}</td>;
     })}</tr>)}
   </tbody></table></div>;
@@ -198,6 +198,7 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
   const [assigning,setAssigning] = useState(false);
   const period = kpiPeriod(start);
   const selectedWeek = period.weeks.indexOf(view) + 1;
+  const canSendNotes = profile.role === 'admin';
   const area = profile.role === 'supervisor' ? groups.find(group => group.id === profile.id) : groups.find(group => group.id === groupId);
   const scoped = stores.filter(store => profile.role === 'admin' ? !area || area.store_ids?.includes(store.id) : assignedStores.some(id => id === store.id || id === store.store_number));
   const state = usePeriodData(start,scoped.map(store => store.id).join(','),area?.id);
@@ -212,14 +213,15 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
     const item = focus.rows.find(row => row.store.id === assignment.store)?.metrics.find(row => row.metric.key === assignment.metric);
     const {error} = await supabase.from('kpi_period_actions').insert({period_start:start,supervisor_id:area.id,store_id:assignment.store,metric:assignment.metric,note:assignment.note.trim(),baseline:item?.actual,goal:item?.target,result_through:focus.through || null});
     setAssigning(false);
-    if (error) setNotice(error.code === '23505' ? 'This store already has an action for that metric this period.' : error.message);
-    else {setAssignment(null);setNotice('Action sent to Area Focus.');state.reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
+    if (error) setNotice(error.code === '23505' ? 'This store already has a note for that metric this period.' : error.message);
+    else {setAssignment(null);setNotice('Note sent to Area Focus.');state.reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
   };
   return <section className="panel kpi-period">
     <div className="period-heading"><div><h2>Period Commitments</h2><p>{period.label} · {shortDate(start)}–{shortDate(period.end)}</p></div>
       <div className="period-controls"><button className="button secondary" onClick={() => changePeriod(-28)} aria-label="Previous period">‹</button><button className="button secondary" onClick={() => changePeriod(28)} aria-label="Next period">›</button>
       {profile.role === 'admin' && groups.length > 0 && <label>Area<select value={groupId} onChange={e => {setGroup(e.target.value);setAssignment(null);setNotice('');}}><option value="">Whole company</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
-      <label>Results through<select value={view} onChange={e => {setView(e.target.value);setAssignment(null);}}><option value="latest">Latest available</option>{period.weeks.map((week,index) => <option key={week} value={week}>Week {index+1} · {shortDate(week)}</option>)}{state.data.official.length > 0 && <option value="official">Official period report</option>}</select></label></div>
+      <label>Results through<select value={view} onChange={e => {setView(e.target.value);setAssignment(null);}}><option value="latest">Latest available</option>{period.weeks.map((week,index) => <option key={week} value={week}>Week {index+1} · {shortDate(week)}</option>)}{state.data.official.length > 0 && <option value="official">Official period report</option>}</select></label>
+      {(canSendNotes || area) && <a className="button secondary" href="#kpi-period-area-focus">Area Focus ↓</a>}</div>
     </div>
     {state.loading ? <p>Loading period results…</p> : state.error ? <p role="alert">{state.error}</p> : !selected ? <p>No assigned stores are available for this view.</p> : <>
       <div className="period-heading"><small>{selectedWeek ? `Week ${selectedWeek} actuals against period commitments` : 'Period result against commitment'} · Change from the prior week</small><div className="period-controls"><span className="kpi-status hit">On goal</span><span className="kpi-status close">Close</span><span className="kpi-status miss">Off goal</span></div></div>
@@ -251,32 +253,60 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
           </div></td></tr>}
         </Fragment>;
       })}</tbody></table></div>
-      {area && focus && <><h3>{area.name} · Area focus</h3>{focus.kickoff && <KickoffNote start={start}/>}<AreaSummary rows={focus.rows} kickoff={focus.kickoff}/><Opportunities rows={focus.rows} onAssign={profile.role === 'admin' ? (row,metric) => setAssignment({store:row.store.id,metric,note:periodPrompts[metric]}) : undefined}/>
-        {profile.role === 'admin' && !assignment && <div><button className="button secondary" onClick={() => setAssignment({store:selected.store.id,metric:selected.metrics[selection.index].metric.key,note:''})}>Add action for {selected.store.name} · {selected.metrics[selection.index].metric.label}</button></div>}
-        {assignment && <form className="period-form" onSubmit={sendAction}><label>{rows.find(row => row.store.id === assignment.store)?.store.name} · {metricByKey(assignment.metric).label}<textarea value={assignment.note} onChange={e => setAssignment({...assignment,note:e.target.value})} maxLength={1200} required /></label><div className="button-row"><button className="button primary" disabled={assigning}>Send to Area Focus</button><button className="button secondary" type="button" onClick={() => setAssignment(null)}>Cancel</button></div></form>}
-      </>}
     </>}
+    {(canSendNotes || area) && <section className="period-area-section" id="kpi-period-area-focus">
+      <div className="period-heading"><h3>Area Focus{area ? ` · ${area.name}` : ''}</h3>
+        {canSendNotes && !area && <label>Area Supervisor<select value="" onChange={e => {setGroup(e.target.value);setNotice('');}}><option value="">Choose a supervisor</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
+      </div>
+      {!area ? <p>Choose an Area Supervisor to see store opportunities and add notes.</p> : state.loading ? <small>Loading area focus…</small> : !state.error && focus && selected && <>
+        {focus.kickoff && <KickoffNote start={start}/>}
+        <AreaSummary rows={focus.rows} kickoff={focus.kickoff}/>
+        <Opportunities rows={focus.rows} onAssign={canSendNotes ? (row,metric) => setAssignment({store:row.store.id,metric,note:periodPrompts[metric]}) : undefined}/>
+        {canSendNotes && !assignment && <div><button className="button secondary" onClick={() => setAssignment({store:selected.store.id,metric:selected.metrics[selection.index].metric.key,note:''})}>Add note for {selected.store.name} · {selected.metrics[selection.index].metric.label}</button></div>}
+        {assignment && <form className="period-form" onSubmit={sendAction}><label>Note for {rows.find(row => row.store.id === assignment.store)?.store.name} · {metricByKey(assignment.metric).label}<textarea autoFocus value={assignment.note} onChange={e => setAssignment({...assignment,note:e.target.value})} maxLength={1200} required /></label><div className="button-row"><button className="button primary" disabled={assigning}>Send note to Area Focus</button><button className="button secondary" type="button" onClick={() => setAssignment(null)}>Cancel</button></div></form>}
+        {!!state.data.actions.length && <div className="period-area-section">
+          <h4>Notes for this area</h4>
+          {state.data.actions.map(action => <div className="period-field-action" key={action.id}>
+            <div><strong>{stores.find(store => store.id === action.store_id)?.name ?? 'Assigned store'} · {metricByKey(action.metric).label}</strong> · {action.outcome.trim() ? 'Action taken' : 'Awaiting action'}</div>
+            <p>{action.note}</p>
+            {action.outcome.trim() && <p><strong>What was done</strong> {action.outcome}</p>}
+          </div>)}
+        </div>}
+      </>}
+    </section>}
     {notice && <p role="status">{notice}</p>}
   </section>;
 }
 
 function ActionFollowup({action,visits,metric,store,latest,reload}: {action:PeriodAction;visits:Visit[];metric:PeriodMetric;store:string;latest:WeeklyRow|undefined;reload:()=>void}) {
+  const completed = Boolean(action.outcome.trim());
+  const [taken,setTaken] = useState(completed);
   const [outcome,setOutcome] = useState(action.outcome);
   const [visit,setVisit] = useState(action.schedule_id ?? '');
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
-  return <div className="period-field-action"><div><strong>{store} · {metric.label}</strong> · {action.outcome ? 'Outcome recorded' : action.schedule_id ? 'Visit linked' : 'Open'} · {kpiPeriod(action.period_start).label}</div>
-    <p>{action.note}</p><small>At assignment {format(metric,action.baseline)} · Commitment {format(metric,action.goal)}{latest ? ` · Week ending ${shortDate(latest.week_end)} ${format(metric,valueOf(metric,latest.metrics))}` : ''}</small><details><summary>Visit and outcome</summary><form className="period-form" onSubmit={async event => {
+  const visitChanged = visit !== (action.schedule_id ?? '');
+  return <div className="period-field-action"><div><strong>{store} · {metric.label}</strong> · {completed ? 'Action taken' : 'Awaiting action'} · {kpiPeriod(action.period_start).label}</div>
+    <p>{action.note}</p>
+    {latest && <small>At assignment {format(metric,action.baseline)} · Week ending {shortDate(latest.week_end)} {format(metric,valueOf(metric,latest.metrics))}</small>}
+    <form className="period-form" onSubmit={async event => {
       event.preventDefault();
       if (!supabase || busy) return;
+      if (taken && !outcome.trim()) {setMessage('Add a brief note about what you did.');return;}
+      if (!taken && !visitChanged) return;
       setBusy(true);setMessage('');
-      const result = await supabase.from('kpi_period_actions').update({outcome:outcome.trim(),schedule_id:visit || null}).eq('id',action.id).eq('version',action.version).select('version').maybeSingle();
+      const result = await supabase.from('kpi_period_actions').update({outcome:taken ? outcome.trim() : action.outcome,schedule_id:visit || null}).eq('id',action.id).eq('version',action.version).select('version').maybeSingle();
       setBusy(false);
       if (result.error || !result.data) setMessage(result.error?.message || 'This action changed. Refresh before saving.');
       else {reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
-    }}><label>Planned visit<select value={visit} onChange={e => setVisit(e.target.value)}><option value="">No visit linked</option>{visit && !visits.some(item => item.id === visit) && <option value={visit}>Previously linked visit</option>}{visits.map(item => <option key={item.id} value={item.id}>{shortDate(item.visit_date)} · {item.start_time.slice(0,5)} · {item.purpose}</option>)}</select></label>
-    <label>Outcome<textarea value={outcome} maxLength={1200} onChange={e => setOutcome(e.target.value)}/></label><button className="button secondary" disabled={busy}>Save follow-up</button>{message && <p role="alert">{message}</p>}</form>
-  </details></div>;
+    }}>
+      <label className="period-action-check"><input type="checkbox" checked={taken} disabled={busy || completed} onChange={e => setTaken(e.target.checked)}/> Action taken</label>
+      {taken && <label>What did you do?<textarea rows={2} value={outcome} maxLength={1200} onChange={e => setOutcome(e.target.value)} required /></label>}
+      {(visits.length > 0 || action.schedule_id) && <details><summary>Optional visit link</summary><label>Planned visit<select value={visit} onChange={e => setVisit(e.target.value)}><option value="">No visit linked</option>{visit && !visits.some(item => item.id === visit) && <option value={visit}>Previously linked visit</option>}{visits.map(item => <option key={item.id} value={item.id}>{shortDate(item.visit_date)} · {item.start_time.slice(0,5)} · {item.purpose}</option>)}</select></label></details>}
+      {(taken || visitChanged) && <button className="button secondary" disabled={busy || (completed && outcome.trim() === action.outcome && !visitChanged)}>{taken ? 'Save response' : 'Save visit link'}</button>}
+      {message && <p role="alert">{message}</p>}
+    </form>
+  </div>;
 }
 
 export function KPIPeriodAreaFocus({supervisor,weekStart,stores,visits}: {supervisor:string;weekStart:string;stores:PeriodStore[];visits:Visit[]}) {
