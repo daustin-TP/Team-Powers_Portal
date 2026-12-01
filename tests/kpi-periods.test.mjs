@@ -4,10 +4,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-function load(file, modules = {}) {
-  const options = {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}};
+function load(file, modules = {}, extraSource = '') {
+  const options = {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},fileName:file};
   const context = {exports:{},require:id => modules[id]};
-  vm.runInNewContext(ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),options).outputText,context);
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8') + extraSource,options).outputText,context);
   return context.exports;
 }
 
@@ -48,4 +48,47 @@ test('needed result changes with weekly volume and stays unavailable for missing
   assert.equal(model.periodProgress(adt,rows,undefined,24,3).complete,false);
   assert.equal(model.periodProgress(adt,rows,{avg_adt:23.95},24,4).actual,23.95);
   assert.equal(model.periodProgress(metric('sales'),[],{royalty_sales:120000},30000,4).actual,30000);
+});
+
+test('kickoff uses the official prior closeout and new commitment when available', () => {
+  const result = model.kickoffComparison(metric('adt'),{avg_adt:25},{avg_adt:22},23,26);
+  assert.equal(result.actual,25);
+  assert.equal(result.target,23);
+  assert.equal(result.source,'Prior period closeout');
+  assert.equal(result.targetLabel,'New commitment');
+  assert.equal(model.periodStatus(metric('adt'),result.actual,result.target).className,'miss');
+  assert.equal(model.kickoffComparison(metric('sales'),{royalty_sales:120000},undefined,31000,29000).actual,30000);
+});
+
+test('kickoff can use the final week and prior commitments without inventing missing values', () => {
+  const result = model.kickoffComparison(metric('extreme'),{extreme_order_percent:null},{extreme_order_percent:.053},null,5);
+  assert.equal(result.actual,5.3);
+  assert.equal(result.target,5);
+  assert.equal(result.source,'Prior period final week');
+  assert.equal(result.targetLabel,'Prior commitment');
+  assert.equal(model.kickoffComparison(metric('adt'),undefined,undefined,null,null).actual,null);
+});
+
+test('the Area Focus baseline stays out of reported results and gives way to the first import', () => {
+  const {scorecard} = load('../src/components/KPIPeriodCommitments.tsx',{
+    '../lib/kpiPeriods':model,
+    '../../supabase/functions/kpi-dashboard/goals':goals,
+  },'\nexport {scorecard};');
+  const period = calendar.kpiPeriod('2026-11-30');
+  const stores = [{id:'s',name:'Example'}];
+  const commitment = {store_id:'s',confirmed_at:'2026-11-30',goals:{adt:23}};
+  const data = {
+    weekly:[],official:[],suggestions:[],goals:[commitment],
+    prior:{goals:[],weekly:[],official:[{store_id:'s',metrics:{avg_adt:27}}]},
+  };
+  const adt = score => score.rows[0].metrics.find(item => item.metric.key === 'adt');
+  const kickoff = scorecard(data,stores,period,'latest',true);
+  assert.equal(kickoff.kickoff,true);
+  assert.equal(kickoff.through,'2026-11-29');
+  assert.equal(adt(kickoff).actual,27);
+  assert.equal(adt(scorecard(data,stores,period,'latest')).actual,null);
+  data.weekly = [{store_id:'s',week_end:'2026-12-06',metrics:{avg_adt:22,order_count:900}}];
+  const inPeriod = scorecard(data,stores,period,'latest',true);
+  assert.equal(inPeriod.kickoff,false);
+  assert.equal(adt(inPeriod).actual,22);
 });

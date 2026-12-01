@@ -64,6 +64,17 @@ export function periodProgress(metric:PeriodMetric, rows:WeeklyRow[], final:Reco
   return {actual,needed,complete:Boolean(final) || (elapsed > 0 && observations.length === elapsed)};
 }
 
+export function kickoffComparison(metric:PeriodMetric, closeout:Record<string,unknown>|undefined, finalWeek:Record<string,unknown>|undefined, currentGoal:number|null|undefined, priorGoal:number|null|undefined) {
+  const official = closeout ? periodProgress(metric,[],closeout,null,0).actual : null;
+  const weekly = finalWeek ? valueOf(metric,finalWeek) : null;
+  return {
+    actual: official ?? weekly,
+    target: currentGoal ?? priorGoal ?? null,
+    source: official !== null ? 'Prior period closeout' : weekly !== null ? 'Prior period final week' : null,
+    targetLabel: currentGoal != null ? 'New commitment' : priorGoal != null ? 'Prior commitment' : null,
+  };
+}
+
 export const periodPrompts: Record<PeriodKey,string> = {
   sales:'Review sales drivers and agree on one local action.',
   labor:'Review staffing against demand during shoulder hours.',
