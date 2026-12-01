@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Profile } from '../types';
@@ -223,15 +223,30 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
     {state.loading ? <p>Loading period results…</p> : state.error ? <p role="alert">{state.error}</p> : !selected ? <p>No assigned stores are available for this view.</p> : <>
       <div className="period-heading"><small>Period result against commitment · Change from the prior week</small><div className="period-controls"><span className="kpi-status hit">On goal</span><span className="kpi-status close">Close</span><span className="kpi-status miss">Off goal</span></div></div>
       <div className="responsive-table period-matrix"><table><thead><tr><th rowSpan={2}>Store</th><th colSpan={cost.length}>Cost</th><th colSpan={service.length}>Service</th></tr><tr>{periodMetrics.map(metric => <th key={metric.key}>{metric.label}</th>)}</tr></thead><tbody>
-      {rows.map(row => <tr key={row.store.id}><th scope="row">{storeName(row.store)}<small>{row.official ? 'Official report' : row.commitment?.confirmed_at ? 'Confirmed' : row.commitment ? 'Draft goals' : 'Goals pending'}</small></th>{row.metrics.map((item,index) => {
-        const {metric,status,latestActual,previous} = item;
-        const change = latestActual !== null && previous !== null ? miss(metric,latestActual,previous) : null;
-        return <td key={metric.key}><button type="button" className={`period-cell ${status.className}`} aria-pressed={selected.store.id === row.store.id && selection.index === index} onClick={() => setSelection({id:row.store.id,index})}>
-        <strong>{format(metric,item.actual)}</strong><small>Goal {format(metric,item.target)}</small><small>{row.official || change === null ? status.label : `Week ${format(metric,latestActual)} · ${Math.abs(change) < 1e-8 ? 'Steady' : `${format(metric,Math.abs(change))} ${change < 0 ? 'better' : 'worse'}`}`}</small>
-        </button></td>;
-      })}</tr>)}</tbody></table></div>
-      <MetricDetail row={selected} index={selection.index} period={period}/>
-      <GoalEditor key={start+selected.store.id+(selected.commitment?.version ?? 0)} row={selected} role={profile.role} start={start} onSave={() => {setNotice('Period commitments saved.');state.reload();}}/>
+      {rows.map(row => {
+        const expanded = selection.id === row.store.id;
+        const detailId = `period-detail-${row.store.id}`;
+        return <Fragment key={row.store.id}>
+          <tr><th scope="row">{storeName(row.store)}<small>{row.official ? 'Official report' : row.commitment?.confirmed_at ? 'Confirmed' : row.commitment ? 'Draft goals' : 'Goals pending'}</small></th>{row.metrics.map((item,index) => {
+            const {metric,status,latestActual,previous} = item;
+            const delta = latestActual !== null && previous !== null ? latestActual - previous : null;
+            const active = expanded && selection.index === index;
+            let movement = status.label;
+            if (!row.official && delta !== null) {
+              const magnitude = metric.format === 'percent' ? `${Math.abs(delta).toFixed(2)} pp` : format(metric,Math.abs(delta));
+              const better = metric.lower ? delta < 0 : delta > 0;
+              movement = Math.abs(delta) < 1e-8 ? 'Steady' : `${delta > 0 ? '↑' : '↓'} ${magnitude} ${better ? 'better' : 'worse'}`;
+            }
+            return <td key={metric.key}><button type="button" className={`period-cell ${status.className}`} aria-expanded={active} aria-controls={active ? detailId : undefined} aria-label={`${row.store.name} ${metric.label}, ${format(metric,item.actual)}, goal ${format(metric,item.target)}, ${status.label}${movement !== status.label ? `, ${movement}` : ''}`} onClick={() => setSelection({id:active ? '' : row.store.id,index})}>
+              <strong>{format(metric,item.actual)}</strong><small>Goal {format(metric,item.target)}</small><small>{movement}</small>
+            </button></td>;
+          })}</tr>
+          {expanded && <tr><td colSpan={periodMetrics.length+1}><div className="period-inline-details" id={detailId}>
+            <MetricDetail row={row} index={selection.index} period={period}/>
+            <GoalEditor key={`${start}:${row.commitment?.version ?? 0}`} row={row} role={profile.role} start={start} onSave={() => {setNotice('Period commitments saved.');state.reload();}}/>
+          </div></td></tr>}
+        </Fragment>;
+      })}</tbody></table></div>
       {area && focus && <><h3>{area.name} · Area focus</h3>{focus.kickoff && <KickoffNote start={start}/>}<AreaSummary rows={focus.rows} kickoff={focus.kickoff}/><Opportunities rows={focus.rows} onAssign={profile.role === 'admin' ? (row,metric) => setAssignment({store:row.store.id,metric,note:periodPrompts[metric]}) : undefined}/>
         {profile.role === 'admin' && !assignment && <div><button className="button secondary" onClick={() => setAssignment({store:selected.store.id,metric:selected.metrics[selection.index].metric.key,note:''})}>Add action for {selected.store.name} · {selected.metrics[selection.index].metric.label}</button></div>}
         {assignment && <form className="period-form" onSubmit={sendAction}><label>{rows.find(row => row.store.id === assignment.store)?.store.name} · {metricByKey(assignment.metric).label}<textarea value={assignment.note} onChange={e => setAssignment({...assignment,note:e.target.value})} maxLength={1200} required /></label><div className="button-row"><button className="button primary" disabled={assigning}>Send to Area Focus</button><button className="button secondary" type="button" onClick={() => setAssignment(null)}>Cancel</button></div></form>}

@@ -5,6 +5,7 @@
 .period-heading { justify-content: space-between; }
 .period-controls label { display: grid; gap: 3px; }
 .period-controls .kpi-status { min-width: auto; }
+.period-matrix { container-type: inline-size; }
 .period-matrix table { min-width: 720px; width: 100%; }
 .period-matrix thead th { background: #103653; color: #fff; }
 .period-matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface, #fff); min-width: 112px; }
@@ -13,8 +14,9 @@
 .period-cell.hit { background: #def0e7; color: #184e39; }
 .period-cell.close { background: #fff1cc; color: #694905; }
 .period-cell.miss { background: #fbe7e4; color: #832d2a; }
-.period-cell[aria-pressed="true"] { border-color: #0074aa; outline: 1px solid #0074aa; }
+.period-cell[aria-expanded="true"] { border-color: #0074aa; outline: 1px solid #0074aa; }
 .period-cell small { color: inherit; }
+.period-inline-details { position: sticky; left: 0; width: min(100%, calc(100cqi - 8px)); display: grid; gap: 8px; padding: 4px 0; }
 .period-detail,.period-goal-editor,.period-field-action { display: grid; gap: 12px; border: 1px solid #d3e0ea; padding: 12px; border-radius: 8px; min-width: 0; }
 .period-goal-editor[open] > summary,.period-field-action[open] > summary { margin-bottom: 10px; }
 .period-detail-grid,.period-goal-fields,.period-week-values,.period-callouts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); gap: 10px; }
