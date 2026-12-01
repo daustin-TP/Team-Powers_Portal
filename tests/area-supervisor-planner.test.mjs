@@ -50,15 +50,13 @@ test("General Supervisor Visits are first, per-store, and open the standard link
   assert.match(log, /\.eq\("schedule_id", requestedScheduleId\)/);
 });
 
-test("cut tests are per-store checklist evidence rather than scheduled visits", () => {
+test("cut tests use the weekly store checkbox and preserve previously submitted photos", () => {
   assert.doesNotMatch(component, /purpose === "Cut test"/);
   assert.doesNotMatch(component, /visitOptions = \[[^\]]*"Cut test"/);
-  assert.match(component, /One cut test is required per store each week/);
-  assert.match(component, /Add another/);
-  assert.match(component, /Who made it\?/);
-  assert.match(component, /Great/);
-  assert.match(component, /Remake/);
-  assert.match(component, /capture="environment"/);
+  assert.match(component, /\["cut_test", "Cut test"\]/);
+  assert.match(component, /draft\.store_checklist\[store\.id\]\?\.\[key\] \?\? \(key === "cut_test"/);
+  assert.match(component, /Previously submitted cut test photos/);
+  assert.doesNotMatch(component, /saveCutTest|chooseCutTestPhotos/);
   assert.match(cutTestMigration, /Multiple tests are intentionally allowed/);
   assert.doesNotMatch(cutTestMigration, /unique\s*\(\s*supervisor_id\s*,\s*week_start\s*,\s*store_id/);
   assert.match(cutTestMigration, /enable row level security/);
@@ -70,6 +68,8 @@ test("Director-authored visit forms are available as sectioned digital templates
   for (const label of ["Game Day Sheet", "Opening Visit Evaluation", "Closing Visit Evaluation", "Observation of the Rush"]) assert.match(templates, new RegExp(label));
   assert.match(log, /templateForVisit/);
   assert.match(log, /Optional photos for this section/);
+  assert.match(log, /reviewing \? photos : photos\.filter/);
+  assert.match(log, /All visit photos/);
 });
 
 test("the per-store checklist excludes the synthetic All Stores record", () => {

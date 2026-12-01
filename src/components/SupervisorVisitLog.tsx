@@ -197,6 +197,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   const [logs, setLogs] = useState<VisitLog[]>([]);
   const [photoCounts, setPhotoCounts] = useState<Record<string, number>>({});
   const [photos, setPhotos] = useState<VisitPhoto[]>([]);
+  const photoRequest = useRef(0);
   const [selected, setSelected] = useState<VisitLog | null>(null);
   const [logId, setLogId] = useState<string | null>(null);
   const [storeId, setStoreId] = useState("");
@@ -276,16 +277,19 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
 
   const loadPhotos = async (id: string) => {
     if (!supabase) return;
+    const request = ++photoRequest.current;
     const { data, error } = await supabase.from("supervisor_visit_log_photos").select("*").eq("visit_log_id", id).order("created_at");
+    if (request !== photoRequest.current) return;
     if (error) { setMessage(error.message); return; }
     const next = await Promise.all(((data ?? []) as VisitPhoto[]).map(async (photo) => {
       const { data: signed } = await supabase!.storage.from("supervisor-visit-photos").createSignedUrl(photo.storage_path, 3600);
       return { ...photo, url: signed?.signedUrl };
     }));
-    setPhotos(next);
+    if (request === photoRequest.current) setPhotos(next);
   };
 
   const openNew = () => {
+    photoRequest.current++;
     setPreview(false);
     setSelected(null);
     setLogId(null);
@@ -300,6 +304,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   };
 
   const closeEditor = () => {
+    photoRequest.current++;
     try { window.sessionStorage.removeItem(activeRecoveryKey); } catch { /* Storage can be disabled. */ }
     setShowEditor(false);
     setSelected(null);
@@ -313,6 +318,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
     const recovery = backup?.revision === log.updated_at ? backup : null;
     const normalized = normalizeForm(recovery?.form ?? log.form_data);
     const template = templateForVisit(normalized.visitType);
+    setPhotos([]);
     setSelected(log);
     setPreview(false);
     setLogId(log.id);
@@ -543,13 +549,16 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   </section>;
 
   const activeStep = activeSteps[stepIndex] ?? activeSteps[0];
-  const sectionPhotos = photos.filter((photo) => photo.section_key === activeStep.key);
-  const photoArea = canAddPhotos || sectionPhotos.length > 0 ? <section className="visit-photo-area">
-    <div><Camera size={21} /><div><strong>{activeStep.key === "goals" ? "Photo of the posted goals" : "Optional photos for this section"}</strong><small>{activeStep.key === "goals" ? "Attach the goal board or the completed paper page." : "Attach evidence or a photo of the completed paper page. Photos are saved with the visit."}</small></div></div>
+  const reviewing = activeStep.key === "review";
+  const visiblePhotos = reviewing ? photos : photos.filter((photo) => photo.section_key === activeStep.key);
+  const photoArea = canAddPhotos || visiblePhotos.length > 0 ? <section className="visit-photo-area" aria-label={reviewing ? "All visit photos" : "Section photos"}>
+    <div><Camera size={21} /><div><strong>{reviewing ? "All visit photos" : activeStep.key === "goals" ? "Photo of the posted goals" : "Optional photos for this section"}</strong><small>{reviewing ? `${photos.length} attached across the visit` : activeStep.key === "goals" ? "Attach the goal board or the completed paper page." : "Attach evidence or a photo of the completed paper page. Photos are saved with the visit."}</small></div></div>
     {canAddPhotos && <PhotoPickers libraryLabel={uploading ? "Uploading…" : "Choose visit photos"} cameraLabel="Take a visit photo" multiple disabled={uploading || saving} onFiles={files => void uploadPhotos(files)}/>}
-    {sectionPhotos.length > 0 && <div className="visit-photo-grid">{sectionPhotos.map((photo) => <article key={photo.id}>
-      {photo.url ? <img src={photo.url} alt={photo.caption || photo.original_name} /> : <div className="visit-photo-placeholder">Photo</div>}
-      <input value={photo.caption ?? ""} onChange={(event) => setPhotos((current) => current.map((item) => item.id === photo.id ? { ...item, caption: event.target.value } : item))} onBlur={(event) => void updatePhotoCaption(photo, event.target.value)} placeholder="Add a note about this photo" disabled={readOnly} />
+    {visiblePhotos.length > 0 && <div className="visit-photo-grid">{visiblePhotos.map((photo) => <article key={photo.id}>
+      {photo.url ? <a href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open photo: ${photo.caption || photo.original_name}`}><img src={photo.url} alt={photo.caption || photo.original_name} loading="lazy" /></a> : <div className="visit-photo-placeholder">Photo unavailable</div>}
+      {reviewing && <small>{activeSteps.find(step => step.key === photo.section_key)?.label ?? "Visit photo"}</small>}
+      {readOnly ? photo.caption && <small>{photo.caption}</small> :
+        <input value={photo.caption ?? ""} onChange={(event) => setPhotos((current) => current.map((item) => item.id === photo.id ? { ...item, caption: event.target.value } : item))} onBlur={(event) => void updatePhotoCaption(photo, event.target.value)} placeholder="Add a note about this photo" />}
       {!readOnly && <button className="icon-button danger" type="button" aria-label="Remove photo" onClick={() => void deletePhoto(photo)}><Trash2 size={16} /></button>}
     </article>)}</div>}
   </section> : null;
@@ -591,6 +600,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
       <div><p className="eyebrow">{form.visitType}</p><h3>{stores.find((store) => store.id === storeId)?.name ?? "Store not selected"} · {formatDate(form.visitDate)}</h3><p>{stats.sections} sections touched · {stats.issues} items need attention · {photos.length} photos attached</p></div>
       {stats.percent < 100 && <div className="visit-warning"><AlertTriangle /><div><strong>This visit is not fully completed.</strong><span>{stats.missing} expected answers are blank. You may still submit it after confirming.</span></div></div>}
       <section className="visit-review-summary"><article><span>Manager</span><strong>{form.managerName || "Not entered"}</strong></article><article><span>Visit time</span><strong>{form.visitTime ? formatTime(form.visitTime) : "Not entered"}</strong></article><article><span>Issues found</span><strong>{stats.issues}</strong></article><article><span>Photo evidence</span><strong>{photos.length}</strong></article></section>
+      {photoArea}
       {(form.goals.needsAdjustment || form.goals.onTrack) && <div className="visit-review-notes"><section><h4>Goals needing adjustment</h4><p>{form.goals.needsAdjustment || "None noted"}</p></section><section><h4>Goals on track</h4><p>{form.goals.onTrack || "None noted"}</p></section></div>}
       {(form.keyWins.some(Boolean) || form.opportunities.some(Boolean)) && <div className="visit-review-notes"><section><h4>Key wins</h4>{form.keyWins.filter(Boolean).map((item, index) => <p key={index}>{item}</p>)}</section><section><h4>Opportunities</h4>{form.opportunities.filter(Boolean).map((item, index) => <p key={index}>{item}</p>)}</section></div>}
       <section className="visit-review-full"><header><div><p className="eyebrow">Full visit recap</p><h4>{activeTemplate?.title ?? "Area Supervisor visit"}</h4></div><span>Everything entered in this visit</span></header>{activeTemplate ? <div>{activeTemplate.sections.map((section) => <article key={section.key}><h5>{section.label}</h5>{section.fields.map((field) => <p key={field.key}><b>{field.label}</b><span>{form.templateData[field.key]?.trim() || "—"}</span></p>)}</article>)}</div> : <div><article><h5>Completed checks and product review</h5>{genericPrintRows.filter((row) => row.value !== "—").map((row) => <p key={row.label}><b>{row.label}</b><span>{row.value}</span></p>)}</article></div>}</section>
@@ -667,7 +677,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
       </div>}
     </details>}
     <nav className="visit-step-nav" aria-label="Visit form sections">{activeSteps.map((step, index) => <button type="button" key={step.key} className={index === stepIndex ? "active" : ""} onClick={() => setStepIndex(index)}><span>{index + 1}</span>{step.short}</button>)}</nav>
-    <section className={`panel visit-form-panel ${activeTemplate ? "templated" : ""}`}><div className="visit-section-heading"><div><p className="eyebrow">Section {stepIndex + 1} of {activeSteps.length}</p><h2>{activeStep.label}</h2></div>{!readOnly && <small>All fields may be skipped</small>}</div>{renderStep()}{photoArea}
+    <section className={`panel visit-form-panel ${activeTemplate ? "templated" : ""}`}><div className="visit-section-heading"><div><p className="eyebrow">Section {stepIndex + 1} of {activeSteps.length}</p><h2>{activeStep.label}</h2></div>{!readOnly && <small>All fields may be skipped</small>}</div>{renderStep()}{!reviewing && photoArea}
       <label className="visit-section-notes">
         Visit notes <span className="optional-label">Optional</span>
         <textarea key={activeStep.key} rows={3} value={form.visitNotes[activeStep.key] ?? ""} readOnly={readOnly}

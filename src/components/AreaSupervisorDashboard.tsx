@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent } from "react";
 import { AlertTriangle, BookOpenCheck, CalendarClock, Camera, CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, History, Pencil, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import { maxPhotoAttachments, photoAccept, preparePhoto, uploadErrorMessage } from "../lib/photoUpload";
 import type { Profile } from "../types";
 import SupervisorVisitLog from "./SupervisorVisitLog";
 import AreaSupervisorExpectations from "./AreaSupervisorExpectations";
@@ -51,6 +50,7 @@ type WorkspaceView = "current" | "history" | "visits" | "expectations";
 const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const storeChecks = [
   ["area_visit", "Area Supervisor visit"],
+  ["cut_test", "Cut test"],
   ["game_day_visit", "Game day visit by 4 PM"],
   ["deposits_checked", "Last week’s deposits checked"],
   ["gm_schedule_submitted", "GM schedule submitted"],
@@ -61,7 +61,7 @@ const visitRequirements = [
   { key: "opening", label: "Opening visit", target: 1, match: (purpose: string) => purpose === "Opening visit", add: "Opening visit" },
   { key: "closing", label: "Closing visit", target: 1, match: (purpose: string) => purpose === "Closing visit", add: "Closing visit" },
   { key: "closed", label: "Closed visit", target: 1, match: (purpose: string) => purpose === "Closed visit", add: "Closed visit" },
-  { key: "rush", label: "Rush observation", target: 1, match: (purpose: string) => purpose === "Rush observation", add: "Rush observation" },
+  { key: "rush", label: "Rush observations", target: 2, match: (purpose: string) => purpose === "Rush observation", add: "Rush observation" },
   { key: "game-day", label: "Game Day visits", target: "per-store" as const, match: (purpose: string) => purpose === "Game Day visit", add: "Game Day visit" },
   { key: "feel-good", label: "Feel-good visit", target: 1, match: (purpose: string) => purpose === "Feel-good visit", add: "Feel-good visit" },
 ];
@@ -89,6 +89,10 @@ const metricConfigs = [
 
 function iso(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
 function fromIso(value: string) { return new Date(`${value}T12:00:00`); }
+function rushObservationCoverage(visits: readonly Pick<Visit, "visit_date">[]) {
+  const days = visits.map(visit => fromIso(visit.visit_date).getDay());
+  return { weekday: days.some(day => day >= 1 && day <= 4), weekend: days.some(day => day === 5 || day === 6) };
+}
 function addIsoDays(value: string, daysToAdd: number) { const date = fromIso(value); date.setDate(date.getDate() + daysToAdd); return iso(date); }
 function monday(value = new Date()) { const date = new Date(value); date.setHours(12, 0, 0, 0); const day = date.getDay(); date.setDate(date.getDate() + (day === 0 ? -6 : 1 - day)); return iso(date); }
 function dateLabel(value: string) { return fromIso(value).toLocaleDateString(undefined, { month: "short", day: "numeric" }); }
@@ -112,10 +116,6 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
   const [visits, setVisits] = useState<Visit[]>([]);
   const [visitLogStatuses, setVisitLogStatuses] = useState<Record<string, VisitLogStatus>>({});
   const [cutTests, setCutTests] = useState<CutTest[]>([]);
-  const [cutTestStore, setCutTestStore] = useState<Store | null>(null);
-  const [cutTestDraft, setCutTestDraft] = useState<{ result: "great" | "remake" | ""; made_by: string; photos: File[] }>({ result: "", made_by: "", photos: [] });
-  const [cutTestBusy, setCutTestBusy] = useState(false);
-  const [cutTestError, setCutTestError] = useState("");
   const [kpi, setKpi] = useState<KpiData>({});
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingVisitId, setEditingVisitId] = useState<string | null>(null);
@@ -380,58 +380,6 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     return { trends: trends.sort((a, b) => b.severity - a.severity).slice(0, 5) };
   }, [assignedStoreIds, kpi]);
 
-  const openCutTest = (store: Store) => {
-    setCutTestStore(store);
-    setCutTestDraft({ result: "", made_by: "", photos: [] });
-    setCutTestError("");
-    setMessage("");
-  };
-
-  const chooseCutTestPhotos = (input: HTMLInputElement) => {
-    const selected = Array.from(input.files ?? []);
-    input.value = "";
-    if (!selected.length) return;
-    setCutTestDraft(current => ({ ...current, photos: [...current.photos, ...selected].slice(0, maxPhotoAttachments) }));
-    setCutTestError(cutTestDraft.photos.length + selected.length > maxPhotoAttachments ? `A cut test can have up to ${maxPhotoAttachments} photos.` : "");
-  };
-
-  const saveCutTest = async () => {
-    if (!supabase || cutTestBusy || !cutTestStore || !cutTestDraft.result || !cutTestDraft.made_by.trim() || !cutTestDraft.photos.length) return;
-    setCutTestBusy(true);
-    setCutTestError("");
-    const uploadedPaths: string[] = [];
-    try {
-      for (const photo of cutTestDraft.photos) {
-        const ready = await preparePhoto(photo);
-        const safeName = ready.name.replace(/[^a-z0-9._-]/gi, "-");
-        const path = `${profile.id}/cut-tests/${weekStart}/${cutTestStore.id}/${crypto.randomUUID()}-${safeName}`;
-        const uploaded = await supabase.storage.from("supervisor-visit-photos").upload(path, ready, { contentType: ready.type, upsert: false });
-        if (uploaded.error) throw uploaded.error;
-        uploadedPaths.push(path);
-      }
-      const { data, error } = await supabase.from("supervisor_cut_tests").insert({
-        supervisor_id: supervisorId,
-        store_id: cutTestStore.id,
-        week_start: weekStart,
-        result: cutTestDraft.result,
-        made_by: cutTestDraft.made_by.trim(),
-        image_path: uploadedPaths[0],
-        additional_image_paths: uploadedPaths.slice(1),
-        created_by: profile.id,
-      }).select("id,supervisor_id,store_id,week_start,result,made_by,image_path,additional_image_paths,created_at").single();
-      if (error || !data) throw error ?? new Error("The cut test could not be saved.");
-      setCutTests((current) => [data as CutTest, ...current]);
-      setCutTestStore(null);
-      setCutTestDraft({ result: "", made_by: "", photos: [] });
-      setMessage(`Cut test saved for ${cutTestStore.name}. Additional tests can be added at any time.`);
-    } catch (error) {
-      if (uploadedPaths.length) await supabase.storage.from("supervisor-visit-photos").remove(uploadedPaths);
-      setCutTestError(uploadErrorMessage(error, "The cut test could not be saved."));
-    } finally {
-      setCutTestBusy(false);
-    }
-  };
-
   const planUpdatedBy = supervisors.find((item) => item.id === plan?.updated_by)?.full_name ?? (plan?.updated_by === profile.id ? profile.fullName : "leadership");
   return <div className="page area-supervisor-dashboard">
     <div className="page-heading supervisor-dashboard-heading">
@@ -486,7 +434,23 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
         <label className="supervisor-days-off">Days off<input value={draft.days_off} onChange={(event) => changeDraft({ days_off: event.target.value })} placeholder="Example: Thursday and Sunday" /></label>
 
         <div className="weekly-checklist-grid">
-          <section><div className="section-title"><div><p className="eyebrow">Area visits</p><h3>Required visit mix</h3><small>Drag a visit onto a day, or tap Add.</small></div><button className="button secondary compact" onClick={() => openAddVisit()}><Plus size={15}/>Add visit</button></div><div className="visit-requirements">{visitRequirements.map((requirement) => { const matchingVisits = visibleVisits.filter((visit) => requirement.match(visit.purpose)); const completed = requirement.target === "per-store" ? new Set(matchingVisits.map((visit) => visit.store_id)).size : matchingVisits.length; const target = requirement.target === "per-store" ? assignedStores.length : requirement.target; return <div draggable className={completed >= target ? "met draggable-visit" : "open draggable-visit"} key={requirement.key} onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("text/visit-purpose", requirement.add); }}><span>{completed >= target ? <CheckCircle2 /> : <CalendarClock />}</span><div><b>{requirement.label}</b><small>{completed} of {target} planned{requirement.target === "per-store" ? " · one per store" : ""}</small></div>{completed < target && <button onClick={() => openAddVisit(requirement.add)}>Add</button>}</div>; })}</div></section>
+          <section>
+            <div className="section-title"><div><p className="eyebrow">Area visits</p><h3>Required visit mix</h3><small>Drag a visit onto a day, or tap Add.</small></div><button className="button secondary compact" onClick={() => openAddVisit()}><Plus size={15}/>Add visit</button></div>
+            <div className="visit-requirements">{visitRequirements.map((requirement) => {
+              const matchingVisits = visibleVisits.filter(visit => requirement.match(visit.purpose));
+              const rush = requirement.key === "rush" ? rushObservationCoverage(matchingVisits) : null;
+              const target = requirement.target === "per-store" ? assignedStores.length : requirement.target;
+              const completed = rush ? Number(rush.weekday) + Number(rush.weekend) :
+                requirement.target === "per-store" ? new Set(matchingVisits.map((visit) => visit.store_id)).size : matchingVisits.length;
+              return <div draggable className={completed >= target ? "met draggable-visit" : "open draggable-visit"} key={requirement.key} onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("text/visit-purpose", requirement.add); }}>
+                <span>{completed >= target ? <CheckCircle2 /> : <CalendarClock />}</span>
+                <div><b>{requirement.label}</b><small>{completed} of {target} planned{requirement.target === "per-store" ? " · one per store" : ""}</small>
+                  {rush && <small>Mon–Thu {rush.weekday ? "planned" : "needed"} · Fri/Sat {rush.weekend ? "planned" : "needed"}</small>}
+                </div>
+                {completed < target && <button onClick={() => rush ? openAddVisit(requirement.add, rush.weekday ? addIsoDays(weekStart, 4) : weekStart, "17:00") : openAddVisit(requirement.add)}>Add</button>}
+              </div>;
+            })}</div>
+          </section>
           <section><p className="eyebrow">Weekly rush shifts</p><h3>Required rush coverage</h3><div className="rush-requirements"><label className="check-row"><input type="checkbox" checked={Boolean(draft.rush_shifts.weeknight_done)} onChange={(event) => changeDraft({ rush_shifts: { ...draft.rush_shifts, weeknight_done: event.target.checked } })}/><span>One weeknight rush shift</span></label><input value={draft.rush_shifts.weeknight_day ?? ""} onChange={(event) => changeDraft({ rush_shifts: { ...draft.rush_shifts, weeknight_day: event.target.value } })} placeholder="Planned day"/><label className="check-row"><input type="checkbox" checked={Boolean(draft.rush_shifts.weekend_done)} onChange={(event) => changeDraft({ rush_shifts: { ...draft.rush_shifts, weekend_done: event.target.checked } })}/><span>Friday or Saturday night rush</span></label><input value={draft.rush_shifts.weekend_day ?? ""} onChange={(event) => changeDraft({ rush_shifts: { ...draft.rush_shifts, weekend_day: event.target.value } })} placeholder="Planned day"/></div><label className="priorities-field">Top priorities this week<textarea rows={5} value={draft.top_priorities} onChange={(event) => changeDraft({ top_priorities: event.target.value })} placeholder="Bottom-store focus, KPI actions, training priorities…"/></label></section>
           <section className="schedule-deadlines"><p className="eyebrow">Schedule deadlines</p><h3>Weekly handoff</h3><p><b>Wednesday by 8 PM</b><span>GMs submit schedules</span></p><p><b>Friday by 10 AM</b><span>Schedules are published</span></p><p><b>Sunday by 8 PM</b><span>Area Supervisors submit their schedules to the Director</span></p></section>
         </div>
@@ -494,7 +458,18 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
 
       <section className="panel live-visit-schedule"><div className="table-toolbar"><div><p className="eyebrow">Working schedule</p><h2>Visits and field work</h2><p>Plan freely without waiting. Nothing is published to the Team Calendar until Save updates is selected.</p></div><div className="visit-save-controls">{pendingVisitCount > 0 && <span>{pendingVisitCount} unsaved</span>}<button className="button secondary" onClick={() => openAddVisit()}><Plus size={16}/>Add visit</button><button className="button primary" disabled={busy || (!visitDirty && !dirty)} onClick={() => void saveVisitUpdates()}><Save size={16}/>{busy ? "Saving…" : "Save updates"}</button></div></div>{visibleVisits.length ? <div className="visit-schedule-list">{visibleVisits.map((visit) => <article id={`visit-${visit.id}`} key={visit.id} className={`${visit.edited_from_original ? "edited " : ""}${visit._draft || visit._dirty ? "pending" : ""}`}><div className="visit-schedule-date"><b>{fromIso(visit.visit_date).toLocaleDateString(undefined, { weekday: "short" })}</b><span>{dateLabel(visit.visit_date)}</span>{visit._draft || visit._dirty ? <small>Unsaved</small> : null}</div><div className="visit-schedule-fields">{visit.purpose !== "Other" && <label>Store<select value={visit.store_id ?? ""} onChange={(event) => editVisit(visit.id, { store_id: event.target.value })}>{storesForVisit(visit.purpose, visit.store_id).map((store) => <option key={store.id} value={store.id}>{store.name} {store.store_number}</option>)}</select></label>}<label>Start<select value={visit.start_time.slice(0, 5)} onChange={(event) => editVisit(visit.id, { start_time: event.target.value })}>{timeOptions.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}</select></label><label>End<select value={visit.end_time.slice(0, 5)} onChange={(event) => editVisit(visit.id, { end_time: event.target.value })}>{timeOptions.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}</select></label><label>Type<select value={visit.purpose} onChange={(event) => selectVisitType(visit, event.target.value)}>{visitOptions.map((option) => <option key={option}>{option}</option>)}</select></label><label className="visit-notes">{visit.purpose === "Other" ? "What is the activity?" : "Notes"}<input value={visit.notes ?? ""} onChange={(event) => editVisit(visit.id, { notes: event.target.value })}/></label></div><div className="visit-schedule-actions">{visit.edited_from_original && <small>Edited from original{visit.last_change_reason ? ` · ${visit.last_change_reason}` : ""}</small>}{isTrainingVisit(visit.purpose) && <button type="button" className="timeline-log-button" aria-label="Training photo" title="Training photo" onClick={() => visit._draft || visit._dirty ? setMessage("Save the Training visit before adding its photo.") : setTrainingPhotoVisit(visit)}><Camera size={16}/></button>}{connectedLogTypes.has(visit.purpose) && (visit._draft || visit._dirty ? <small>Visit log available after save</small> : <button className="button secondary compact" onClick={() => openScheduledVisitLog(visit)}><ClipboardCheck size={14}/>Complete visit log</button>)}<button className="icon-button danger" aria-label="Remove visit" onClick={() => cancelVisit(visit)}><Trash2 size={16}/></button></div></article>)}</div> : <div className="activity-empty compact">No visits are scheduled yet. Drag a required visit onto a day or use Add visit.</div>}</section>
 
-      <section className="panel store-weekly-checklist"><div className="table-toolbar"><div><p className="eyebrow">Per-store checklist</p><h2>Complete for every assigned store</h2><p>One cut test is required per store each week. Add as many additional tests as coaching requires.</p></div></div><div className="responsive-table"><table><thead><tr><th>Store</th><th>Cut tests</th>{storeChecks.map(([, label]) => <th key={label}>{label}</th>)}</tr></thead><tbody>{assignedStores.map((store) => { const storeCutTests = cutTests.filter((test) => test.store_id === store.id); const latest = storeCutTests[0]; return <tr key={store.id}><td><b>{store.name}</b><small>{store.store_number}</small></td><td><div className="cut-test-cell"><span className={storeCutTests.length ? "cut-test-status complete" : "cut-test-status required"}>{storeCutTests.length ? `${storeCutTests.length} complete` : "Required"}</span>{latest && <small><b>{latest.result === "great" ? "Great" : "Remake"}</b> · {latest.made_by}</small>}{storeCutTests.length > 0 && <CutTestPhotos tests={storeCutTests}/>}<button className="button secondary compact" onClick={() => openCutTest(store)}><Camera size={14}/>{storeCutTests.length ? "Add another" : "Add cut test"}</button></div></td>{storeChecks.map(([key]) => <td key={key}><input aria-label={`${store.name} ${key}`} type="checkbox" checked={Boolean(draft.store_checklist[store.id]?.[key])} onChange={(event) => changeDraft({ store_checklist: { ...draft.store_checklist, [store.id]: { ...(draft.store_checklist[store.id] ?? {}), [key]: event.target.checked } } })}/></td>)}</tr>; })}</tbody></table></div></section>
+      <section className="panel store-weekly-checklist">
+        <div className="table-toolbar"><div><p className="eyebrow">Per-store checklist</p><h2>Complete for every assigned store</h2><p>Mark the weekly cut test complete here. Record the test in the General Supervisor Visit.</p></div></div>
+        <div className="responsive-table"><table><thead><tr><th>Store</th>{storeChecks.map(([, label]) => <th key={label}>{label}</th>)}</tr></thead>
+          <tbody>{assignedStores.map((store) => <tr key={store.id}><td><b>{store.name}</b><small>{store.store_number}</small></td>{storeChecks.map(([key, label]) => {
+            const checked = draft.store_checklist[store.id]?.[key] ?? (key === "cut_test" && cutTests.some(test => test.store_id === store.id));
+            return <td key={key}><input aria-label={`${store.name} ${label}`} type="checkbox" checked={checked} onChange={(event) => changeDraft({ store_checklist: { ...draft.store_checklist, [store.id]: { ...(draft.store_checklist[store.id] ?? {}), [key]: event.target.checked } } })}/></td>;
+          })}</tr>)}</tbody></table></div>
+        {cutTests.length > 0 && <details className="prior-cut-tests"><summary>Previously submitted cut test photos</summary>{assignedStores.map(store => {
+          const tests = cutTests.filter(test => test.store_id === store.id);
+          return tests.length ? <div key={store.id}><strong>{store.name}</strong><CutTestPhotos tests={tests}/></div> : null;
+        })}</details>}
+      </section>
 
       <section className="panel supervisor-week-notes"><label>Weekly notes<textarea rows={5} value={draft.notes} onChange={(event) => changeDraft({ notes: event.target.value })} placeholder="Changes, outcomes, follow-up, or context for the Director…"/></label><div><small>{plan ? `Last saved ${new Date(plan.updated_at).toLocaleString()} by ${planUpdatedBy}` : "This week has not been saved yet."}</small><div className="button-row"><button className="button secondary" disabled={busy || draft.status === "live"} onClick={() => void savePlan("live")}><RotateCcw size={16}/>Return to live</button><button className="button secondary" disabled={busy} onClick={() => void savePlan("complete")}><CheckCircle2 size={16}/>Mark week complete</button><button className="button primary" disabled={busy || (!dirty && !visitDirty)} onClick={() => void saveVisitUpdates()}><Save size={16}/>{busy ? "Saving…" : "Save all updates"}</button></div></div></section>
     </>}
@@ -513,26 +488,6 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
       <p>{dateLabel(trainingPhotoVisit.visit_date)}</p>
       <TrainingVisitPhoto key={trainingPhotoVisit.id} visitId={trainingPhotoVisit.id}/>
       <div className="button-row"><button type="button" className="button secondary" onClick={() => setTrainingPhotoVisit(null)}>Close</button></div>
-    </section></div>}
-    {cutTestStore && <div className="modal-backdrop" onClick={() => !cutTestBusy && setCutTestStore(null)}><section className="ticket-modal cut-test-editor" onClick={(event) => event.stopPropagation()}>
-      <p className="eyebrow">Per-store weekly checklist</p><h2>Add cut test · {cutTestStore.name} {cutTestStore.store_number}</h2><p>Record the result, who made it, and attach photos.</p>
-      <fieldset><legend>Result</legend><div className="cut-test-result-options"><label className={cutTestDraft.result === "great" ? "selected great" : "great"}><input type="radio" name="cut-test-result" value="great" checked={cutTestDraft.result === "great"} onChange={() => setCutTestDraft({ ...cutTestDraft, result: "great" })}/><CheckCircle2/>Great</label><label className={cutTestDraft.result === "remake" ? "selected remake" : "remake"}><input type="radio" name="cut-test-result" value="remake" checked={cutTestDraft.result === "remake"} onChange={() => setCutTestDraft({ ...cutTestDraft, result: "remake" })}/><RotateCcw/>Remake</label></div></fieldset>
-      <label>Who made it?<input value={cutTestDraft.made_by} maxLength={160} onChange={(event) => setCutTestDraft({ ...cutTestDraft, made_by: event.target.value })} placeholder="Team member name"/></label>
-      <label className="cut-test-photo"><span><Camera size={18}/>Choose photos</span>
-        <input type="file" accept={photoAccept} multiple disabled={cutTestBusy || cutTestDraft.photos.length >= maxPhotoAttachments} onChange={event => chooseCutTestPhotos(event.currentTarget)}/>
-        <small>At least one photo is required. You can attach up to {maxPhotoAttachments}.</small>
-      </label>
-      <label className="button secondary receipt-camera"><Camera size={16}/> Take a photo
-        <input type="file" aria-label="Take a cut test photo" accept={photoAccept} capture="environment" disabled={cutTestBusy || cutTestDraft.photos.length >= maxPhotoAttachments} onChange={event => chooseCutTestPhotos(event.currentTarget)}/>
-      </label>
-      {cutTestDraft.photos.length > 0 && <div className="ticket-selected-photos">{cutTestDraft.photos.map((photo, index) => <div key={`${index}-${photo.name}`}>
-        <span>{photo.name}</span><button type="button" className="text-button" disabled={cutTestBusy} onClick={() => {
-          setCutTestDraft(current => ({ ...current, photos: current.photos.filter((_, i) => i !== index) }));
-          setCutTestError("");
-        }}>Remove</button>
-      </div>)}</div>}
-      {cutTestError && <p className="form-error" role="alert">{cutTestError}</p>}
-      <div className="button-row"><button className="button secondary" disabled={cutTestBusy} onClick={() => setCutTestStore(null)}>Cancel</button><button className="button primary" disabled={cutTestBusy || !cutTestDraft.result || !cutTestDraft.made_by.trim() || !cutTestDraft.photos.length} onClick={() => void saveCutTest()}><Save size={16}/>{cutTestBusy ? "Saving…" : "Save cut test"}</button></div>
     </section></div>}
   </div>;
 }
