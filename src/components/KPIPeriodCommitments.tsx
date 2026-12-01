@@ -1,0 +1,244 @@
+import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { supabase } from '../lib/supabase';
+import type { Profile } from '../types';
+import { addDays, planningWeek } from '../../supabase/functions/kpi-dashboard/goals';
+import { cost, currentKpiPeriod, formatPeriodValue as format, kpiPeriod, miss, periodMetrics, periodProgress, periodPrompts, periodStatus, service, tolerance, valueOf } from '../lib/kpiPeriods';
+import type { PeriodAction, PeriodGoal, PeriodGroup, PeriodKey, PeriodMetric, PeriodStore, Values, WeeklyRow } from '../lib/kpiPeriods';
+import './kpi-period.css';
+
+type Suggestion = {store_id:string; metric:PeriodKey; suggested:number; baseline:number; trend:number};
+type Official = {store_id:string; metrics:Record<string,unknown>};
+type Visit = {id:string; store_id:string|null; visit_date:string; start_time:string; purpose:string};
+type PeriodData = {goals:PeriodGoal[]; weekly:WeeklyRow[]; official:Official[]; suggestions:Suggestion[]; actions:PeriodAction[]};
+const emptyData:PeriodData = {goals:[],weekly:[],official:[],suggestions:[],actions:[]};
+const shortDate = (value:string) => new Date(value+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+const storeName = (store:PeriodStore) => store.store_number ? `${store.name} · ${store.store_number}` : store.name;
+const metricByKey = (key:PeriodKey) => periodMetrics.find(metric => metric.key === key)!;
+
+function usePeriodData(start:string, ids:string, supervisor?:string, carryOpen = false) {
+  const [state,setState] = useState({data:emptyData,loading:true,error:''});
+  const [revision,refresh] = useState(0);
+  const key = start+'|'+ids+'|'+(supervisor ?? '');
+  const [loadedKey,setLoadedKey] = useState('');
+  useEffect(() => {
+    let active = true;
+    const client = supabase;
+    if (!client || !ids) {
+      setState({data:emptyData,loading:false,error:''});
+      setLoadedKey(key);
+      return;
+    }
+    const storeIds = ids.split(',');
+    const end = kpiPeriod(start).end;
+    setState({data:emptyData,loading:true,error:''});
+    const actionQuery = supervisor ? client.from('kpi_period_actions')
+      .select('id,period_start,store_id,supervisor_id,metric,note,outcome,schedule_id,version,baseline,goal,result_through')
+      .eq('supervisor_id',supervisor).in('store_id',storeIds).order('created_at') : null;
+    const actions = actionQuery ? carryOpen ? actionQuery.or(`period_start.eq.${start},and(period_start.lt.${start},outcome.eq.)`) : actionQuery.eq('period_start',start) : Promise.resolve({data:[],error:null});
+    void Promise.all([
+      client.from('kpi_period_goals').select('store_id,goals,original_goals,suggested,confirmed_at,version,history').eq('period_start',start).in('store_id',storeIds),
+      client.from('kpi_weekly_results').select('store_id,week_end,metrics').gte('week_end',start).lte('week_end',end).in('store_id',storeIds).order('week_end'),
+      client.from('kpi_period_results').select('store_id,metrics').eq('period_start',start).in('store_id',storeIds),
+      client.rpc('kpi_period_suggestions',{period:start,store_ids:storeIds}),
+      actions,
+    ]).then(([goals,weekly,official,suggestions,fieldActions]) => {
+      if (!active) return;
+      const error = [goals,weekly,official,suggestions,fieldActions].find(result => result.error)?.error;
+      setState(error ? {data:emptyData,loading:false,error:error.message} : {
+        loading:false,error:'',data:{goals:goals.data ?? [],weekly:weekly.data ?? [],official:official.data ?? [],suggestions:suggestions.data ?? [],actions:fieldActions.data ?? []},
+      });
+      setLoadedKey(key);
+    }).catch((error:Error) => { if (active) { setState({data:emptyData,loading:false,error:error.message}); setLoadedKey(key); } });
+    return () => { active = false; };
+  },[carryOpen,ids,key,revision,start,supervisor]);
+  return {...(key === loadedKey ? state : {data:emptyData,loading:true,error:''}),reload:() => refresh(value => value+1)};
+}
+
+function scorecard(data:PeriodData, stores:PeriodStore[], period:ReturnType<typeof kpiPeriod>, view:string) {
+  const latest = data.weekly.reduce((through,row) => row.week_end > through ? row.week_end : through,'');
+  const through = view === 'latest' || view === 'official' ? latest : view;
+  const elapsed = period.weeks.filter(date => date <= through).length;
+  const rows = stores.map(store => {
+    const commitment = data.goals.find(row => row.store_id === store.id);
+    const weekly = data.weekly.filter(row => row.store_id === store.id && row.week_end <= through);
+    const officialView = view === 'official' || view === 'latest' && data.official.length > 0;
+    const official = officialView ? data.official.find(row => row.store_id === store.id)?.metrics : undefined;
+    const metrics = periodMetrics.map(metric => {
+      const target = commitment?.confirmed_at ? commitment.goals[metric.key] : null;
+      const suggestion = data.suggestions.find(row => row.store_id === store.id && row.metric === metric.key);
+      const suggested = commitment?.suggested ? commitment.suggested[metric.key] : suggestion?.suggested;
+      const progress = periodProgress(metric,officialView && !official ? [] : weekly,official,target,elapsed);
+      const last = weekly.find(row => row.week_end === through);
+      const prior = weekly.find(row => row.week_end === addDays(through || period.weeks[0],-7));
+      const latestActual = last ? valueOf(metric,last.metrics) : null;
+      const previous = prior ? valueOf(metric,prior.metrics) : null;
+      const distance = progress.actual != null && target != null && progress.complete ? Math.max(0,miss(metric,progress.actual,target)/tolerance(metric)) : null;
+      return {metric,target,suggested,suggestion,latestActual,previous,distance,...progress,status:periodStatus(metric,progress.actual,target)};
+    });
+    const opportunities = [cost,service].map(group => metrics.filter(row => group.includes(row.metric)).sort((a,b) => (b.distance ?? -1)-(a.distance ?? -1)));
+    const average = (group:typeof metrics) => group.reduce((sum,row) => sum+(row.distance ?? 0),0)/group.length;
+    const score = metrics.every(row => row.distance !== null) ? (average(opportunities[0])+average(opportunities[1]))/2 : null;
+    return {store,commitment,weekly,official,metrics,opportunities,score};
+  });
+  return {rows,through,elapsed};
+}
+type Scorecard = ReturnType<typeof scorecard>;
+type ScoreRow = Scorecard['rows'][number];
+
+function AreaSummary({rows}: {rows: ScoreRow[]}) {
+  const ranked = rows.filter(row => row.score !== null).sort((a,b) => a.score!-b.score!);
+  const edge = (score:number|undefined) => ranked.length >= 2 && score !== undefined
+    ? ranked.filter(row => Math.abs(row.score!-score) < 1e-8).map(row => row.store.name).join(', ')
+    : 'Awaiting comparable results';
+  const lowerCommitments = ranked[0]?.metrics.filter(row => row.target != null && row.suggested != null && miss(row.metric,row.target,row.suggested) > tolerance(row.metric)).length;
+  return <div className="period-callouts"><div><small>Priority store</small><strong>{ranked.length >= 2 && ranked.at(-1)?.score === 0 ? 'All scored stores on goal' : edge(ranked.at(-1)?.score ?? undefined)}</strong></div><div><small>Top performer</small><strong>{edge(ranked[0]?.score ?? undefined)}</strong>{ranked.length >= 2 && Boolean(lowerCommitments) && <small>{lowerCommitments} of its commitments are less demanding than DASH suggested.</small>}</div></div>;
+}
+
+function Opportunities({rows,onAssign}: {rows:ScoreRow[]; onAssign?:(row:ScoreRow,key:PeriodKey)=>void}) {
+  return <div className="responsive-table"><table><thead><tr><th>Store</th><th>Cost opportunity</th><th>Service opportunity</th></tr></thead><tbody>
+    {rows.map(row => <tr key={row.store.id}><th scope="row">{storeName(row.store)}</th>{row.opportunities.map((group,index) => {
+      const first = group[0];
+      return <td key={index}>{first.distance !== null && first.distance > 1e-8 ? <>
+        <strong>{first.metric.label}</strong><small>{format(first.metric,first.actual)} against {format(first.metric,first.target)} commitment</small>
+        {onAssign && <button className="button secondary" onClick={() => onAssign(row,first.metric.key)}>Draft action</button>}
+      </> : <small>{group.every(item => item.distance !== null) ? 'On goal' : 'Awaiting results or commitments'}</small>}</td>;
+    })}</tr>)}
+  </tbody></table></div>;
+}
+
+const blank = (goals:Values) => Object.fromEntries(periodMetrics.map(metric => [metric.key,goals[metric.key]?.toString() ?? '']));
+function GoalEditor({row,start,role,onSave}: {row:ScoreRow;start:string;role:Profile['role'];onSave:()=>void}) {
+  const previous = row.commitment;
+  const [draft,setDraft] = useState(() => blank(previous?.goals ?? Object.fromEntries(row.metrics.map(item => [item.metric.key,item.suggested]))));
+  const [reason,setReason] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState('');
+  const leader = role === 'admin' || role === 'supervisor';
+  const canEdit = !row.official && kpiPeriod(start).end >= planningWeek() && (leader || !previous?.confirmed_at);
+  const submit = async (event:FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || busy || !canEdit) return;
+    const confirm = leader && (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'confirm';
+    const goals = Object.fromEntries(Object.entries(draft).filter(([,value]) => value.trim()).map(([key,value]) => [key,Number(value)]));
+    if (!Object.keys(goals).length || (previous?.confirmed_at && !reason.trim())) {setMessage('Enter at least one goal and a reason for any revision.'); return;}
+    setBusy(true); setMessage('');
+    const payload = {goals, ...(confirm ? {confirmed_at:new Date().toISOString()} : {})};
+    const table = supabase.from('kpi_period_goals');
+    const {data,error} = previous
+      ? await table.update({...payload,reason}).eq('period_start',start).eq('store_id',row.store.id).eq('version',previous.version).select('version').maybeSingle()
+      : await table.insert({...payload,period_start:start,store_id:row.store.id}).select('version').single();
+    setBusy(false);
+    if (error || !data) setMessage(error?.message || 'This commitment changed in another session. Refresh before saving again.');
+    else onSave();
+  };
+  return <details className="period-goal-editor"><summary>{previous?.confirmed_at ? canEdit ? 'Revise confirmed goals' : 'Confirmed goals' : canEdit ? 'Set period goals' : 'Period goals'}</summary>
+    {canEdit ? <form onSubmit={submit} className="period-form">
+      <div className="period-goal-fields">{periodMetrics.map(metric => <label key={metric.key}>{metric.label} {metric.format === 'minutes' ? '(decimal minutes)' : metric.key === 'sales' ? 'per week' : ''}<input type="number" step="any" min={metric.key === 'food' ? -100 : 0} value={draft[metric.key]} onChange={e => setDraft({...draft,[metric.key]:e.target.value})}/></label>)}</div>
+      {previous?.confirmed_at && <label>Reason for revision<input value={reason} required maxLength={1200} onChange={e => setReason(e.target.value)}/></label>}
+      <div className="button-row"><button className="button secondary" disabled={busy}>{previous?.confirmed_at ? 'Save revision' : 'Save draft'}</button>{leader && !previous?.confirmed_at && <button type="submit" value="confirm" className="button primary" disabled={busy}>Confirm commitments</button>}</div>
+      {message && <p role="alert">{message}</p>}
+    </form> : <p>{previous?.confirmed_at ? 'Confirmed commitments are locked for this view.' : 'No confirmed commitments.'}</p>}
+    {!!previous?.history.length && <div className="period-form"><h4>Goal revision history</h4>{previous.history.map((revision,index) => <div key={index}><strong>{revision.actor} · {new Date(revision.at).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</strong><p>{revision.reason}</p>{periodMetrics.filter(metric => revision.before[metric.key] !== revision.after[metric.key]).map(metric => <small key={metric.key}>{metric.label} {format(metric,revision.before[metric.key])} → {format(metric,revision.after[metric.key])}</small>)}</div>)}</div>}
+  </details>;
+}
+
+function MetricDetail({row,index,period}: {row:ScoreRow;index:number;period:ReturnType<typeof kpiPeriod>}) {
+  const item = row.metrics[index];
+  const {metric,status,actual,target,suggested,suggestion,needed} = item;
+  const original = row.commitment?.original_goals?.[metric.key];
+  const loose = target != null && suggested != null && miss(metric,target,suggested) > tolerance(metric)+1e-8;
+  return <section className="period-detail"><div className="period-heading"><h3>{storeName(row.store)} · {metric.label}{metric.key === 'sales' ? ' per week' : ''}</h3><span className={`kpi-status ${status.className}`}>{status.label}</span></div>
+    <div className="period-detail-grid">
+      <div><small>Commitment</small><b>{format(metric,target)}</b>{original != null && original !== target && <small>Original {format(metric,original)} · {periodStatus(metric,actual,original).label}</small>}</div>
+      <div><small>DASH suggested goal</small><b>{format(metric,suggested)}</b>{loose && <small className="period-flag">Less demanding than DASH suggested</small>}{suggestion && <small>{row.commitment?.confirmed_at ? 'Pre-period' : 'Recent'} baseline {format(metric,suggestion.baseline)} · {suggestion.trend > 0 ? 'Rising' : suggestion.trend < 0 ? 'Falling' : 'Steady'}</small>}</div>
+      <div><small>{row.official ? 'Official result' : 'Period to date · estimated'}</small><b>{format(metric,actual)}</b>{!item.complete && actual !== null && <small>Some results are missing</small>}</div>
+      <div><small>Needed over remaining weeks</small><b>{needed === null ? '—' : needed < 0 && metric.lower && metric.key !== 'food' ? 'Out of reach at this volume' : `${format(metric,metric.lower ? needed : Math.max(0,needed))} or ${metric.lower ? 'lower' : 'higher'}`}</b>{needed !== null && <small>Estimated at similar volume</small>}</div>
+    </div>
+    <div className="period-week-values">{period.weeks.map((week,index) => { const entry = row.weekly.find(item => item.week_end === week); return <div key={week}><small>W{index+1} · {shortDate(week)}</small><b>{format(metric,entry ? valueOf(metric,entry.metrics) : null)}</b></div>;})}</div>
+  </section>;
+}
+
+export default function KPIPeriodCommitments({profile,stores,groups,assignedStores}: {profile:Profile;stores:PeriodStore[];groups:PeriodGroup[];assignedStores:string[]}) {
+  const [start,setStart] = useState(() => currentKpiPeriod().start);
+  const [view,setView] = useState('latest');
+  const [groupId,setGroup] = useState('');
+  const [selection,setSelection] = useState({id:'',index:0});
+  const [assignment,setAssignment] = useState<{store:string;metric:PeriodKey;note:string}|null>(null);
+  const [notice,setNotice] = useState('');
+  const [assigning,setAssigning] = useState(false);
+  const period = kpiPeriod(start);
+  const area = profile.role === 'supervisor' ? groups.find(group => group.id === profile.id) : groups.find(group => group.id === groupId);
+  const scoped = stores.filter(store => profile.role === 'admin' ? !area || area.store_ids?.includes(store.id) : assignedStores.some(id => id === store.id || id === store.store_number));
+  const state = usePeriodData(start,scoped.map(store => store.id).join(','),area?.id);
+  const {rows,through} = scorecard(state.data,scoped,period,view);
+  const selected = rows.find(row => row.store.id === selection.id) ?? rows[0];
+  const changePeriod = (days:number) => { setStart(addDays(start,days));setView('latest');setAssignment(null);setNotice(''); };
+  const sendAction = async (event:FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || !area || !assignment || !assignment.note.trim() || assigning) return;
+    setAssigning(true); setNotice('');
+    const item = rows.find(row => row.store.id === assignment.store)?.metrics.find(row => row.metric.key === assignment.metric);
+    const {error} = await supabase.from('kpi_period_actions').insert({period_start:start,supervisor_id:area.id,store_id:assignment.store,metric:assignment.metric,note:assignment.note.trim(),baseline:item?.actual,goal:item?.target,result_through:through || null});
+    setAssigning(false);
+    if (error) setNotice(error.code === '23505' ? 'This store already has an action for that metric this period.' : error.message);
+    else {setAssignment(null);setNotice('Action sent to Area Focus.');state.reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
+  };
+  return <section className="panel kpi-period">
+    <div className="period-heading"><div><h2>Period Commitments</h2><p>{period.label} · {shortDate(start)}–{shortDate(period.end)}</p></div>
+      <div className="period-controls"><button className="button secondary" onClick={() => changePeriod(-28)} aria-label="Previous period">‹</button><button className="button secondary" onClick={() => changePeriod(28)} aria-label="Next period">›</button>
+      {profile.role === 'admin' && groups.length > 0 && <label>Area<select value={groupId} onChange={e => {setGroup(e.target.value);setAssignment(null);setNotice('');}}><option value="">Whole company</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
+      <label>Results through<select value={view} onChange={e => {setView(e.target.value);setAssignment(null);}}><option value="latest">Latest available</option>{period.weeks.map((week,index) => <option key={week} value={week}>Week {index+1} · {shortDate(week)}</option>)}{state.data.official.length > 0 && <option value="official">Official period report</option>}</select></label></div>
+    </div>
+    {state.loading ? <p>Loading period results…</p> : state.error ? <p role="alert">{state.error}</p> : !selected ? <p>No assigned stores are available for this view.</p> : <>
+      <div className="period-heading"><small>Period result against commitment · Change from the prior week</small><div className="period-controls"><span className="kpi-status hit">On goal</span><span className="kpi-status close">Close</span><span className="kpi-status miss">Off goal</span></div></div>
+      <div className="responsive-table period-matrix"><table><thead><tr><th rowSpan={2}>Store</th><th colSpan={cost.length}>Cost</th><th colSpan={service.length}>Service</th></tr><tr>{periodMetrics.map(metric => <th key={metric.key}>{metric.label}</th>)}</tr></thead><tbody>
+      {rows.map(row => <tr key={row.store.id}><th scope="row">{storeName(row.store)}<small>{row.official ? 'Official report' : row.commitment?.confirmed_at ? 'Confirmed' : row.commitment ? 'Draft goals' : 'Goals pending'}</small></th>{row.metrics.map((item,index) => {
+        const {metric,status,latestActual,previous} = item;
+        const change = latestActual !== null && previous !== null ? miss(metric,latestActual,previous) : null;
+        return <td key={metric.key}><button type="button" className={`period-cell ${status.className}`} aria-pressed={selected.store.id === row.store.id && selection.index === index} onClick={() => setSelection({id:row.store.id,index})}>
+        <strong>{format(metric,item.actual)}</strong><small>Goal {format(metric,item.target)}</small><small>{row.official || change === null ? status.label : `Week ${format(metric,latestActual)} · ${Math.abs(change) < 1e-8 ? 'Steady' : `${format(metric,Math.abs(change))} ${change < 0 ? 'better' : 'worse'}`}`}</small>
+        </button></td>;
+      })}</tr>)}</tbody></table></div>
+      <MetricDetail row={selected} index={selection.index} period={period}/>
+      <GoalEditor key={start+selected.store.id+(selected.commitment?.version ?? 0)} row={selected} role={profile.role} start={start} onSave={() => {setNotice('Period commitments saved.');state.reload();}}/>
+      {area && <><h3>{area.name} · Area focus</h3><AreaSummary rows={rows}/><Opportunities rows={rows} onAssign={profile.role === 'admin' ? (row,metric) => setAssignment({store:row.store.id,metric,note:periodPrompts[metric]}) : undefined}/>
+        {profile.role === 'admin' && !assignment && <div><button className="button secondary" onClick={() => setAssignment({store:selected.store.id,metric:selected.metrics[selection.index].metric.key,note:''})}>Add action for {selected.store.name} · {selected.metrics[selection.index].metric.label}</button></div>}
+        {assignment && <form className="period-form" onSubmit={sendAction}><label>{rows.find(row => row.store.id === assignment.store)?.store.name} · {metricByKey(assignment.metric).label}<textarea value={assignment.note} onChange={e => setAssignment({...assignment,note:e.target.value})} maxLength={1200} required /></label><div className="button-row"><button className="button primary" disabled={assigning}>Send to Area Focus</button><button className="button secondary" type="button" onClick={() => setAssignment(null)}>Cancel</button></div></form>}
+      </>}
+    </>}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
+}
+
+function ActionFollowup({action,visits,metric,store,latest,reload}: {action:PeriodAction;visits:Visit[];metric:PeriodMetric;store:string;latest:WeeklyRow|undefined;reload:()=>void}) {
+  const [outcome,setOutcome] = useState(action.outcome);
+  const [visit,setVisit] = useState(action.schedule_id ?? '');
+  const [message,setMessage] = useState('');
+  const [busy,setBusy] = useState(false);
+  return <div className="period-field-action"><div><strong>{store} · {metric.label}</strong> · {action.outcome ? 'Outcome recorded' : action.schedule_id ? 'Visit linked' : 'Open'} · {kpiPeriod(action.period_start).label}</div>
+    <p>{action.note}</p><small>At assignment {format(metric,action.baseline)} · Commitment {format(metric,action.goal)}{latest ? ` · Week ending ${shortDate(latest.week_end)} ${format(metric,valueOf(metric,latest.metrics))}` : ''}</small><details><summary>Visit and outcome</summary><form className="period-form" onSubmit={async event => {
+      event.preventDefault();
+      if (!supabase || busy) return;
+      setBusy(true);setMessage('');
+      const result = await supabase.from('kpi_period_actions').update({outcome:outcome.trim(),schedule_id:visit || null}).eq('id',action.id).eq('version',action.version).select('version').maybeSingle();
+      setBusy(false);
+      if (result.error || !result.data) setMessage(result.error?.message || 'This action changed. Refresh before saving.');
+      else {reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
+    }}><label>Planned visit<select value={visit} onChange={e => setVisit(e.target.value)}><option value="">No visit linked</option>{visit && !visits.some(item => item.id === visit) && <option value={visit}>Previously linked visit</option>}{visits.map(item => <option key={item.id} value={item.id}>{shortDate(item.visit_date)} · {item.start_time.slice(0,5)} · {item.purpose}</option>)}</select></label>
+    <label>Outcome<textarea value={outcome} maxLength={1200} onChange={e => setOutcome(e.target.value)}/></label><button className="button secondary" disabled={busy}>Save follow-up</button>{message && <p role="alert">{message}</p>}</form>
+  </details></div>;
+}
+
+export function KPIPeriodAreaFocus({supervisor,weekStart,stores,visits}: {supervisor:string;weekStart:string;stores:PeriodStore[];visits:Visit[]}) {
+  const period = kpiPeriod(weekStart);
+  const state = usePeriodData(period.start,stores.map(store => store.id).join(','),supervisor,period.start === currentKpiPeriod().start);
+  const {rows} = scorecard(state.data,stores,period,'latest');
+  return <article className="panel regional-area-focus kpi-period"><header><div><span>Area focus</span><strong>{period.label} · {shortDate(period.start)}–{shortDate(period.end)}</strong></div></header>
+    {state.loading ? <small>Loading period focus…</small> : state.error ? <p role="alert">{state.error}</p> : <>
+      <AreaSummary rows={rows}/>
+      {state.data.actions.length ? state.data.actions.map(action => <ActionFollowup key={action.id+':'+action.version} action={action} metric={metricByKey(action.metric)} store={stores.find(store => store.id === action.store_id)?.name ?? 'Assigned store'} visits={visits.filter(visit => visit.store_id === action.store_id)} latest={state.data.weekly.filter(row => row.store_id === action.store_id && row.week_end > (action.result_through ?? '')).at(-1)} reload={state.reload}/>) : <small>No field actions assigned for this period.</small>}
+      <details><summary>Store opportunities</summary><Opportunities rows={rows}/></details>
+    </>}
+  </article>;
+}

@@ -90,7 +90,7 @@ const externalSites = [
   { label: "Individual Uniforms", href: "https://uniforms.powerspizza.com", icon: Shirt },
 ];
 
-type RequestBadgeSection = "technology" | "maintenance" | "approvals" | "kpi";
+type RequestBadgeSection = "technology" | "maintenance" | "approvals" | "supervisor-dashboard";
 type RequestBadges = Partial<Record<RequestBadgeSection, number>>;
 
 async function loadProfile(userId: string, email: string): Promise<Profile | null> {
@@ -255,8 +255,8 @@ export default function App() {
           ? client.from("portal_orders").select("id", { count: "exact", head: true }).in("category", ["smallware", "uniform"]).eq("status", "submitted")
           : Promise.resolve({ count: null }),
         ["admin", "supervisor"].includes(profile.role)
-          ? client.functions.invoke("kpi-plans", { body: { action: "list" } })
-          : Promise.resolve({ data: null }),
+          ? client.from("kpi_period_actions").select("id", { count: "exact", head: true }).eq("outcome", "")
+          : Promise.resolve({ count: null }),
       ]);
 
       if (!active) return;
@@ -264,7 +264,7 @@ export default function App() {
         ...(canRespondTechnology ? { technology: technology.count ?? 0 } : {}),
         ...(canRespondMaintenance ? { maintenance: maintenance.count ?? 0 } : {}),
         ...(canReviewOrders ? { approvals: approvals.count ?? 0 } : {}),
-        ...(["admin", "supervisor"].includes(profile.role) ? { kpi: (kpiFollowup.data?.plans ?? []).filter((plan: { status: string; actions: Array<{ status: string }> }) => plan.status === "released" && plan.actions.some((action) => action.status !== "done")).length } : {}),
+        ...(["admin", "supervisor"].includes(profile.role) ? { "supervisor-dashboard": kpiFollowup.count ?? 0 } : {}),
       });
     };
 

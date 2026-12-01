@@ -2,9 +2,10 @@ import { FormEvent, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, RefreshCw, UploadCloud } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import type { Profile } from "../types";
+import { currentKpiPeriod, kpiPeriod } from "../lib/kpiPeriods";
 
 type Store = { id: string; name: string };
-type Family = "kpi_weekly" | "labor_sales" | "labor_oven_items" | "labor_deliveries" | "labor_baseline_bundle" | "auto_detect";
+type Family = "kpi_weekly" | "kpi_period" | "labor_sales" | "labor_oven_items" | "labor_deliveries" | "labor_baseline_bundle" | "auto_detect";
 type Batch = {
   id: string; report_family: Family; period_end: string; original_filename: string;
   status: string; row_count: number; error_message: string | null; created_at: string;
@@ -13,6 +14,7 @@ type Batch = {
 
 const familyLabels: Record<Family, string> = {
   kpi_weekly: "Weekly KPI report",
+  kpi_period: "Official four-week KPI report",
   labor_sales: "Labor · Royalty Sales",
   labor_oven_items: "Labor · All Oven Items",
   labor_deliveries: "Labor · Delivery Orders",
@@ -57,6 +59,7 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
   const [storeId, setStoreId] = useState("");
   const [family, setFamily] = useState<Family>("kpi_weekly");
   const [periodEnd, setPeriodEnd] = useState(latestSunday());
+  const [officialEnd, setOfficialEnd] = useState(() => addIsoDays(currentKpiPeriod().start, -1));
   const [file, setFile] = useState<File | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [loading, setLoading] = useState(true);
@@ -86,7 +89,7 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
     try {
       const fingerprint = await sha256(selectedFile);
       const { data: duplicate, error: duplicateError } = await supabase.from("report_import_batches")
-        .select("id,status,report_family").eq("period_end", periodEnd).eq("file_hash", fingerprint)
+        .select("id,status,report_family").neq("report_family", "kpi_period").eq("period_end", periodEnd).eq("file_hash", fingerprint)
         .order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (duplicateError) throw duplicateError;
       if (duplicate && duplicate.status !== "failed") {
@@ -156,10 +159,14 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
 
   const upload = async (event: FormEvent) => {
     event.preventDefault();
-    if (!supabase || !file || !storeId) { setError("Select a store, report type, week, and file."); return; }
+    const official = family === "kpi_period";
+    const reportEnd = official ? officialEnd : periodEnd;
+    if (!supabase || !file || (!official && !storeId)) { setError("Select the report details and file."); return; }
+    if (official && (!officialEnd || kpiPeriod(officialEnd).end !== officialEnd)) { setError("Choose the Sunday ending the four-week period."); return; }
     setUploading(true); setError(""); setMessage("");
     const fingerprint = await sha256(file);
-    const { data: duplicate, error: duplicateError } = await supabase.from("report_import_batches").select("id,status").eq("store_id", storeId).eq("report_family", family).eq("period_end", periodEnd).eq("file_hash", fingerprint).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    const findDuplicate = supabase.from("report_import_batches").select("id,status").eq("report_family", family).eq("period_end", reportEnd).eq("file_hash", fingerprint);
+    const { data: duplicate, error: duplicateError } = await (official ? findDuplicate.is("store_id",null) : findDuplicate.eq("store_id",storeId)).order("created_at", { ascending: false }).limit(1).maybeSingle();
     if (duplicateError) { setError(duplicateError.message); setUploading(false); return; }
 
     let batchId: string;
@@ -173,11 +180,11 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
       batchId = duplicate.id;
     } else {
       const safeName = file.name.replace(/[^a-z0-9._-]+/gi, "-");
-      const storagePath = `${storeId}/${periodEnd}/${crypto.randomUUID()}-${safeName}`;
+      const storagePath = `${official ? "period" : storeId}/${reportEnd}/${crypto.randomUUID()}-${safeName}`;
       const { error: storageError } = await supabase.storage.from("operating-reports").upload(storagePath, file, { contentType: file.type || undefined, upsert: false });
       if (storageError) { setError(storageError.message); setUploading(false); return; }
       const { data: batch, error: insertError } = await supabase.from("report_import_batches").insert({
-        store_id: storeId, report_family: family, period_end: periodEnd, original_filename: file.name,
+        store_id: official ? null : storeId, report_family: family, period_end: reportEnd, original_filename: file.name,
         storage_path: storagePath, file_hash: fingerprint, status: "uploaded", uploaded_by: profile.id,
       }).select("id").single();
       if (insertError) { setError(insertError.message); setUploading(false); return; }
@@ -185,7 +192,7 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
     }
 
     const { data: importResult, error: invokeError } = await supabase.functions.invoke("report-import", { body: { batch_id: batchId } });
-    const importMode = importResult?.metadata?.mode === "baseline_bundle" ? `${importResult.metadata.filesImported}-file historical bundle` : importResult?.metadata?.mode === "baseline" ? `${importResult.metadata.weeks}-week ${String(importResult.metadata.season).replace("_", "-")} baseline` : "weekly actual";
+    const importMode = official ? "official four-week KPI results" : importResult?.metadata?.mode === "baseline_bundle" ? `${importResult.metadata.filesImported}-file historical bundle` : importResult?.metadata?.mode === "baseline" ? `${importResult.metadata.weeks}-week ${String(importResult.metadata.season).replace("_", "-")} baseline` : "weekly actual";
     setMessage(invokeError
       ? "Report is safely uploaded, but automated processing is not deployed or returned an error. Review the audit row below."
       : `${retrying ? "Report reprocessed" : "Report processed"} as ${importMode}: ${importResult?.rowCount ?? 0} records, status ${String(importResult?.status ?? "ready").replace("_", " ")}.`);
@@ -209,11 +216,11 @@ export default function ReportImportCenter({ profile }: { profile: Profile }) {
       <div className="import-layout">
         <form className="panel import-form" onSubmit={upload}>
           <div className="panel-heading"><div><p className="eyebrow">Add a report</p><h2>Upload original file</h2></div><UploadCloud size={25} /></div>
-          <label>Store<select value={storeId} onChange={(event) => setStoreId(event.target.value)} required><option value="">Select store</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>
-          <label>Report type<select value={family} onChange={(event) => { const next = event.target.value as Family; setFamily(next); if (next === "labor_baseline_bundle") { const allStores = stores.find((store) => store.name === "All Stores"); if (allStores) setStoreId(allStores.id); } }}>{Object.entries(familyLabels).filter(([value]) => value !== "auto_detect").map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          <label>{family === "kpi_weekly" ? "Week ending" : "Report period ending"}<input type="date" value={periodEnd} onChange={(event) => setPeriodEnd(event.target.value)} required /></label>
-          <label className="file-drop"><FileSpreadsheet /><span>{file ? file.name : "Choose PDF, Excel, CSV, or ZIP report"}</span><input type="file" accept=".pdf,.xlsx,.xls,.csv,.zip" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label>
-          <div className="import-guidance"><strong>Wizardline report checklist</strong><span>Weekly Summary · 15-minute intervals · original Excel file</span><span>Labor requires Sales, All Oven Items, and Delivery Orders for each store.</span><span>For a historical backfill, choose Historical ZIP and upload every store report together.</span><span>One-week reports save actual results. Multi-week Monday–Sunday reports automatically become seasonal averages.</span><span>Keep daylight and non-daylight dates in separate ZIPs.</span><span>KPI uses the same weekly operations report currently provided on Monday.</span></div>
+          {family !== "kpi_period" && <label>Store<select value={storeId} onChange={(event) => setStoreId(event.target.value)} required><option value="">Select store</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>}
+          <label>Report type<select value={family} onChange={(event) => { const next = event.target.value as Family; setFamily(next); if (next === "labor_baseline_bundle") { const allStores = stores.find((store) => store.name === "All Stores"); if (allStores) setStoreId(allStores.id); } }}>{Object.entries(familyLabels).filter(([value]) => value !== "auto_detect" && (value !== "kpi_period" || profile.role === "admin")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          {family === "kpi_period" ? <label>Four-week period<select value={officialEnd} onChange={event => setOfficialEnd(event.target.value)}>{Array.from({length:52},(_,index) => kpiPeriod(addIsoDays(currentKpiPeriod().start,-1-index*28))).map(period => <option key={period.end} value={period.end}>{period.label} · {period.start} to {period.end}</option>)}</select></label> : <label>{family === "kpi_weekly" ? "Week ending" : "Report period ending"}<input type="date" value={periodEnd} onChange={(event) => setPeriodEnd(event.target.value)} required /></label>}
+          <label className="file-drop"><FileSpreadsheet /><span>{file ? file.name : family === "kpi_period" ? "Choose the full-period Excel report" : "Choose PDF, Excel, CSV, or ZIP report"}</span><input type="file" accept={family === "kpi_period" ? ".xlsx,.xls" : ".pdf,.xlsx,.xls,.csv,.zip"} onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label>
+          {family === "kpi_period" ? <div className="import-guidance">Export the all-store Keys report for the exact four dates shown above as a single four-week range.</div> : <div className="import-guidance"><strong>Wizardline report checklist</strong><span>Weekly Summary · 15-minute intervals · original Excel file</span><span>Labor requires Sales, All Oven Items, and Delivery Orders for each store.</span><span>For a historical backfill, choose Historical ZIP and upload every store report together.</span><span>One-week reports save actual results. Multi-week labor reports automatically become seasonal averages.</span><span>Keep daylight and non-daylight dates in separate ZIPs.</span><span>KPI uses the same weekly operations report currently provided on Monday.</span></div>}
           <button className="button primary full" disabled={uploading || !isSupabaseConfigured}><UploadCloud size={17} />{uploading ? "Uploading…" : "Upload and process"}</button>
           {!isSupabaseConfigured && <p className="security-note">Connect Supabase to enable live imports.</p>}
         </form>

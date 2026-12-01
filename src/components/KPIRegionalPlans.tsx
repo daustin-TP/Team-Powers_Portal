@@ -9,6 +9,30 @@ type Plan={id:string;version:number;supervisor_id:string;reviewer_id:string|null
 type Result={store_id:string;week_end:string;metrics:Record<string,unknown>};
 type PlanVisit={id:string;store_id:string;visit_date:string;start_time:string;end_time:string;purpose:string;notes:string|null;status:string;edited_from_original:boolean;last_change_reason:string|null};
 type PreviewStage='admin'|'director'|'supervisor';
+export function KPIRegionalArchive() {
+ const [plans,setPlans]=useState<Plan[]>([]);
+ const [loading,setLoading]=useState(true);
+ const [error,setError]=useState('');
+ useEffect(()=>{
+  let active=true;
+  if(!supabase){setLoading(false);return;}
+  void supabase.functions.invoke('kpi-plans',{body:{action:'list'}}).then(result=>{
+   if(!active)return;
+   if(result.error||!result.data?.ok)setError(result.data?.error||result.error?.message||'Plan history could not be loaded.');
+   else setPlans(result.data.plans??[]);
+   setLoading(false);
+  });
+  return()=>{active=false;};
+ },[]);
+ return <section className="panel kpi-period"><h2>Regional plan history</h2>
+  {loading?<p>Loading previous plans…</p>:error?<p role="alert">{error}</p>:!plans.length?<p>No previous regional plans.</p>:plans.map(plan=><details key={plan.id} className="period-field-action"><summary><strong>{plan.snapshot.supervisor_name}</strong> · Week ending {plan.week_end} · {plan.status.replaceAll('_',' ')}</summary>
+   {plan.admin_notes&&<p><b>Plan notes</b> {plan.admin_notes}</p>}
+   {plan.director_notes&&<p><b>Director notes</b> {plan.director_notes}</p>}
+   {plan.followup_notes&&<p><b>Follow-up notes</b> {plan.followup_notes}</p>}
+   {plan.actions.map(action=><div key={action.id}><strong>{plan.snapshot.stores.find(store=>store.id===action.store_id)?.name} · {rankingMetrics.find(metric=>metric.key===action.metric)?.label}</strong><small>{action.status.replaceAll('_',' ')} · Due {action.due_date}</small><p>{action.action||action.note}</p>{action.action&&action.note&&<p>{action.note}</p>}{action.outcome&&<p><b>Outcome</b> {action.outcome}</p>}</div>)}
+  </details>)}
+ </section>;
+}
 const addIsoDays=(value:string,days:number)=>{const date=new Date(`${value}T12:00:00`);date.setDate(date.getDate()+days);return date.toISOString().slice(0,10);};
 export default function KPIRegionalPlans({profile,weekEnd,groups,onDirtyChange,mode='plans',onActionCount}:{profile:Profile;weekEnd:string;groups:{id:string;name:string}[];onDirtyChange:(dirty:boolean)=>void;mode?:'plans'|'followup';onActionCount?:(count:number)=>void}) {
  const [plans,setPlans]=useState<Plan[]>([]),[reviewers,setReviewers]=useState<{id:string;full_name:string}[]>([]);

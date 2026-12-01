@@ -1,0 +1,34 @@
+.kpi-period { padding: clamp(14px, 2vw, 24px); display: grid; gap: 14px; min-width: 0; }
+.kpi-period :is(h2,h3,h4,p) { margin: 0; }
+.kpi-period small { display: block; color: var(--muted, #526d84); }
+.period-heading,.period-controls { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: end; }
+.period-heading { justify-content: space-between; }
+.period-controls label { display: grid; gap: 3px; }
+.period-controls .kpi-status { min-width: auto; }
+.period-matrix table { min-width: 720px; width: 100%; }
+.period-matrix thead th { background: #103653; color: #fff; }
+.period-matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface, #fff); min-width: 112px; }
+.period-matrix tbody td { padding: 4px; }
+.period-cell { display: grid; width: 100%; min-height: 64px; gap: 2px; padding: 5px 8px; text-align: left; white-space: nowrap; border: 1px solid transparent; border-radius: 7px; background: #edf3f8; color: #1a3a55; }
+.period-cell.hit { background: #def0e7; color: #184e39; }
+.period-cell.close { background: #fff1cc; color: #694905; }
+.period-cell.miss { background: #fbe7e4; color: #832d2a; }
+.period-cell[aria-pressed="true"] { border-color: #0074aa; outline: 1px solid #0074aa; }
+.period-cell small { color: inherit; }
+.period-detail,.period-goal-editor,.period-field-action { display: grid; gap: 12px; border: 1px solid #d3e0ea; padding: 12px; border-radius: 8px; min-width: 0; }
+.period-goal-editor[open] > summary,.period-field-action[open] > summary { margin-bottom: 10px; }
+.period-detail-grid,.period-goal-fields,.period-week-values,.period-callouts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); gap: 10px; }
+.period-detail-grid b { display: block; }
+.period-week-values { grid-template-columns: repeat(4,minmax(0,1fr)); border-top: 1px solid #d3e0ea; padding-top: 8px; }
+.kpi-period .period-flag { color: #835108; }
+.period-form { display: grid; align-items: start; gap: 9px; }
+.period-form label { display: grid; gap: 4px; }
+.period-form textarea { min-height: 64px; resize: vertical; }
+.period-form > button { justify-self: start; }
+.period-callouts > div { padding: 8px 10px; background: #edf6fc; border-radius: 7px; color: #143851; }
+.period-callouts > div:first-child { background: #fff3e6; color: #733c17; }
+.period-callouts > div > small { color: inherit; }
+.period-field-action form { margin-top: 9px; }
+.period-field-action p { overflow-wrap: anywhere; }
+.kpi-period td .button { margin-top: 5px; }
+.kpi-history-toggle { align-self: flex-start; margin: 8px 0; }

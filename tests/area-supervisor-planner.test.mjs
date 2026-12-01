@@ -152,11 +152,11 @@ test("scheduled visits prefill their linked form and provide a printable recap",
   assert.match(print, /columns.length > 2 \* size.perPage/);
 });
 
-test("released KPI action plans appear in Area Focus and can be updated without leaving the field dashboard", () => {
-  assert.match(component, /supabase\.functions\.invoke\("kpi-plans", \{ body: \{ action: "list" \} \}\)/);
-  assert.match(component, /regionalPlanApplies/);
-  assert.match(component, /Director action plan/);
-  assert.match(component, /Outcome \/ field evidence/);
-  assert.match(component, /Save follow-up/);
-  assert.match(component, /This updates the same Regional KPI Plan used by the Director/);
+test("period actions appear in Area Focus and can be linked to a visit and updated in the dashboard", () => {
+  const periods = readFileSync(new URL("../src/components/KPIPeriodCommitments.tsx", import.meta.url), "utf8");
+  assert.match(component, /<KPIPeriodAreaFocus/);
+  assert.match(periods, /kpi_period_actions/);
+  assert.match(periods, /Planned visit/);
+  assert.match(periods, /Save follow-up/);
+  assert.match(periods, /schedule_id:visit \|\| null/);
 });

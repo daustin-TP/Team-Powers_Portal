@@ -8,12 +8,12 @@ const edge = readFileSync(new URL('../supabase/functions/kpi-plans/index.ts', im
 const email = readFileSync(new URL('../supabase/functions/kpi-plans/notifications.ts', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../supabase/migrations/20261116153119_kpi_regional_plan_notifications.sql', import.meta.url), 'utf8');
 
-test('KPI follow-up has a separate action tab with visible counts', () => {
-  assert.match(tracker, /Follow-Up/);
-  assert.match(tracker, /kpi-tab-notification/);
-  assert.match(regional, /Needs action/);
-  assert.match(regional, /Past follow-up date/);
-  assert.match(regional, /Completed/);
+test('KPI moves regional plans and follow-up history into the archive', () => {
+  assert.match(tracker, /KPI history/);
+  assert.match(tracker, /<KPIRegionalArchive/);
+  assert.doesNotMatch(tracker, /kpi-tab-notification/);
+  assert.match(regional, /Regional plan history/);
+  assert.match(regional, /Outcome/);
 });
 
 test('released plans notify the assigned Area Supervisor once', () => {

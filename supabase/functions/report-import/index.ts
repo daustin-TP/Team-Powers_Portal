@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.110.9";
 import { automaticGoals, planningWeek } from '../kpi-dashboard/goals.ts';
+import { kpiPeriod } from '../kpi-dashboard/period-calendar.ts';
 import * as XLSX from "npm:xlsx@0.18.5";
 import JSZip from "npm:jszip@3.10.1";
 
@@ -11,7 +12,7 @@ const corsHeaders = {
 type Batch = {
   id: string;
   store_id: string | null;
-  report_family: "kpi_weekly" | "labor_sales" | "labor_oven_items" | "labor_deliveries" | "labor_baseline_bundle" | "auto_detect";
+  report_family: "kpi_weekly" | "kpi_period" | "labor_sales" | "labor_oven_items" | "labor_deliveries" | "labor_baseline_bundle" | "auto_detect";
   period_end: string;
   storage_path: string;
 };
@@ -276,8 +277,16 @@ async function importKpi(client: ReturnType<typeof createClient>, batch: Batch, 
   const warnings: string[] = [];
   const begin = isoDate(extract(grid[0]?.[19], /Begin Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, "begin date"));
   const end = isoDate(extract(grid[1]?.[19], /End Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, "end date"));
-  if (end !== batch.period_end) throw new Error(`The selected week ends ${batch.period_end}, but the report ends ${end}.`);
-  if (end !== addDays(begin, 6)) throw new Error(`The KPI report period must cover Monday through Sunday. It shows ${begin} through ${end}.`);
+  const fullPeriod = batch.report_family === "kpi_period";
+  if (end !== batch.period_end) throw new Error(`The selected date is ${batch.period_end}, but the report ends ${end}.`);
+  if (fullPeriod) {
+    const expected = kpiPeriod(end);
+    if (begin !== expected.start || end !== expected.end) throw new Error(`Upload the full ${expected.label} report covering ${expected.start} through ${expected.end}.`);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Chicago', year:'numeric',month:'2-digit',day:'2-digit' }).format(new Date());
+    if (end >= today) throw new Error("Upload the official report after the period has ended.");
+  } else if (end !== addDays(begin, 6) || new Date(end + 'T12:00:00Z').getUTCDay() !== 0) {
+    throw new Error(`The weekly KPI report must cover Monday through Sunday. It shows ${begin} through ${end}.`);
+  }
   const stores = await storeMap(client);
   const primary = tableRows(grid, 4);
   // Wizardline may wrap this heading inside the cell as "Store\nNumber".
@@ -302,6 +311,12 @@ async function importKpi(client: ReturnType<typeof createClient>, batch: Batch, 
     upserts.push({ store_id: storeId, week_end: end, metrics, source_batch_id: batch.id, updated_at: new Date().toISOString() });
   }
   if (!upserts.length) throw new Error("No configured stores were found in the KPI report.");
+  if (fullPeriod) {
+    const official = upserts.map(({week_end: _end, ...row}) => ({...row, period_start: begin}));
+    const {error} = await client.from("kpi_period_results").upsert(official,{onConflict:"period_start,store_id"});
+    if (error) throw error;
+    return {rowCount: official.length, warnings, metadata:{mode:"period",begin,end,storesImported:official.length}};
+  }
   const { error } = await client.from("kpi_weekly_results").upsert(upserts, { onConflict: "store_id,week_end" });
   if (error) throw error;
   // Freeze next week's automatic commitments as results arrive, even if nobody opens the dashboard.
@@ -336,6 +351,7 @@ Deno.serve(async (request) => {
     batchId = batch_id;
     const { data: batch, error: batchError } = await admin.from("report_import_batches").select("id,store_id,report_family,period_end,storage_path").eq("id", batch_id).single();
     if (batchError || !batch) throw batchError ?? new Error("Import batch not found.");
+    if (batch.report_family === "kpi_period" && profile.role !== "admin") return new Response(JSON.stringify({error:"Official period imports require administrator access."}),{status:403,headers});
     await admin.from("report_import_batches").update({ status: "processing", error_message: null }).eq("id", batch.id);
     const { data: file, error: fileError } = await admin.storage.from("operating-reports").download(batch.storage_path);
     if (fileError || !file) throw fileError ?? new Error("Uploaded report could not be downloaded.");
@@ -346,11 +362,12 @@ Deno.serve(async (request) => {
       result = await importLaborBundle(admin, batch as Batch, fileBuffer);
     } else {
       const grid = firstSheet(fileBuffer);
-      const detected = detectFamily(grid);
+      const layout = detectFamily(grid);
+      const detected = layout === "kpi_weekly" && batch.report_family === "kpi_period" ? "kpi_period" : layout;
       detectedFamily = detected;
       if (batch.report_family !== "auto_detect" && detected !== batch.report_family) throw new Error(`The selected report type was ${batch.report_family}, but the file layout is ${detected}.`);
       const detectedBatch = { ...batch, store_id: batch.report_family === "auto_detect" ? null : batch.store_id, report_family: detected } as Batch;
-      result = detected === "kpi_weekly" ? await importKpi(admin, detectedBatch, grid) : await importLabor(admin, detectedBatch, grid);
+      result = detected === "kpi_weekly" || detected === "kpi_period" ? await importKpi(admin, detectedBatch, grid) : await importLabor(admin, detectedBatch, grid);
       const detectedStoreNumber = result.metadata?.storeNumber;
       let detectedStoreId: string | null = null;
       if (detectedStoreNumber) detectedStoreId = (await storeMap(admin)).get(String(detectedStoreNumber)) ?? null;

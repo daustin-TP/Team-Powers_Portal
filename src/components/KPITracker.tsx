@@ -1,15 +1,12 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   BarChart3,
-  BellRing,
   Building2,
-  CheckCircle2,
   LayoutList,
   RefreshCw,
-  Save,
   Store,
   TableProperties,
   Target,
@@ -22,8 +19,9 @@ import { rankStores, rankingMetrics, summarizeGroup, type StoreRanking } from ".
 
 import KPITrends from './KPITrends';
 import './kpi-planning.css';
-import KPIRegionalPlans from './KPIRegionalPlans';
+import { KPIRegionalArchive } from './KPIRegionalPlans';
 import KPIPerformanceRally from './KPIPerformanceRally';
+import KPIPeriodCommitments from './KPIPeriodCommitments';
 import { planningWeek } from '../../supabase/functions/kpi-dashboard/goals';
 
 type KpiMetric = {
@@ -75,7 +73,7 @@ type KpiAccess = {
   supervisorGroups: SupervisorGroup[];
 };
 type ViewLevel = "company" | "supervisor" | "store";
-type DashboardMode = "commitments" | "details" | "trends" | "rally" | "plans" | "followup";
+type DashboardMode = "periods" | "commitments" | "details" | "trends" | "rally" | "history";
 type WeeklyMetricRow = {
   store_id?: string;
   store: string;
@@ -104,20 +102,6 @@ type MetricDefinition = {
   format: MetricFormat;
 };
 type WeeklyMetricSort = { key: "store" | string; direction: "asc" | "desc" };
-type Draft = {
-  supervisor_sales_goal: string;
-  focus_area: string;
-  action_plan: string;
-  owner: string;
-  supervisor_labor_goal: string;
-  supervisor_splh_goal: string;
-  supervisor_food_variance_goal: string;
-  supervisor_load_goal: string;
-  supervisor_adt_goal: string;
-};
-
-const focusAreas = ["Sales", "Labor", "Food", "Service", "Staffing", "Marketing", "Operations"];
-
 const weeklyMetricDefinitions: MetricDefinition[] = [
   { key: "royalty_sales", label: "Royalty sales", group: "Sales & customers", aggregate: "sum", format: "currency2" },
   { key: "sales_last_year", label: "Sales last year", group: "Sales & customers", aggregate: "sum", format: "currency2" },
@@ -258,26 +242,6 @@ const demoWeeklyMetrics: WeeklyMetricRow[] = demoCommitments.map((item, index) =
     avg_load: index ? "3.8" : "3.4",
   },
 }));
-
-function emptyDraft(): Draft {
-  return { supervisor_sales_goal: "", focus_area: "", action_plan: "", owner: "", supervisor_labor_goal: "", supervisor_splh_goal: "", supervisor_food_variance_goal: "", supervisor_load_goal: "", supervisor_adt_goal: "" };
-}
-
-function draftFromCommitment(item: Commitment): Draft {
-  const value = (input: number | null) => input === null ? "" : String(input);
-  const percent = (input: number | null) => input === null ? "" : String(Number((input * 100).toFixed(3)));
-  return {
-    supervisor_sales_goal: value(item.sales.supervisor_goal),
-    focus_area: item.accountability.focus_area,
-    action_plan: item.accountability.action_plan,
-    owner: item.accountability.owner,
-    supervisor_labor_goal: percent(item.labor.supervisor_goal),
-    supervisor_splh_goal: value(item.splh.supervisor_goal),
-    supervisor_food_variance_goal: percent(item.food_variance.supervisor_goal),
-    supervisor_load_goal: value(item.load.supervisor_goal),
-    supervisor_adt_goal: value(item.adt.supervisor_goal),
-  };
-}
 
 function score(item: Commitment) {
   const statuses = [item.sales.status, item.labor.status, item.splh.status, item.food_variance.status, item.load.status, item.adt.status];
@@ -541,7 +505,6 @@ function databaseCommitment(
 }
 
 export default function KPITracker({ profile }: { profile: Profile }) {
-  const [reportDirty,setReportDirty]=useState(false);
   const [historyRows,setHistoryRows]=useState<HistoricalKpiResult[]>([]);
   const [trendStores,setTrendStores]=useState<{id:string;name:string;store_number:string|null}[]>([]);
   const [weekEnd, setWeekEnd] = useState(mostRecentCompletedSunday());
@@ -557,14 +520,10 @@ export default function KPITracker({ profile }: { profile: Profile }) {
   const [companyStoreCount, setCompanyStoreCount] = useState(0);
   const requestId = useRef(0);
   const [viewLevel, setViewLevel] = useState<ViewLevel>(profile.role === "supervisor" || profile.role === "admin" ? "company" : "store");
-  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("commitments");
-  const [followupActionCount, setFollowupActionCount] = useState(0);
+  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("periods");
   const [weeklyMetricSort, setWeeklyMetricSort] = useState<WeeklyMetricSort>({ key: "store", direction: "asc" });
-  const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [commitmentsLoading, setCommitmentsLoading] = useState(true);
   const [metricsLoading, setMetricsLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [access, setAccess] = useState<KpiAccess>({
     canEdit: profile.role === "supervisor" || profile.role === "admin",
@@ -588,7 +547,6 @@ export default function KPITracker({ profile }: { profile: Profile }) {
     if (viewLevel === "store" && selectedStore) return weeklyMetrics.filter((item) => item.store === selectedStore);
     return weeklyMetrics;
   }, [weeklyMetrics, selectedStore, selectedGroup, viewLevel]);
-  const canEditSelected = Boolean(selected && weekEnd === mostRecentCompletedSunday() && access.canEdit && (access.editableStores === null || access.editableStores.includes(selected.store)));
 
   const accessFromResponse = (data: Record<string, any>): KpiAccess => ({
     canEdit: Boolean(data.access?.can_edit),
@@ -665,68 +623,6 @@ export default function KPITracker({ profile }: { profile: Profile }) {
   };
 
   useEffect(() => { void loadDashboard(); return () => { requestId.current += 1; }; }, [weekEnd, profile.id]);
-  useEffect(() => {
-    if (!supabase || !['admin','supervisor'].includes(profile.role)) return;
-    let active = true;
-    void supabase.functions.invoke('kpi-plans', { body: { action: 'list' } }).then(({data}) => {
-      if (!active) return;
-      setFollowupActionCount((data?.plans ?? []).filter((plan: {status:string;actions:Array<{status:string}>}) => plan.status === 'released' && plan.actions.some(action => action.status !== 'done')).length);
-    });
-    return () => { active = false; };
-  }, [profile.id, profile.role]);
-  useEffect(() => { setDraft(selected ? draftFromCommitment(selected) : emptyDraft()); }, [selected]);
-
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!selected || !canEditSelected) return;
-    setSaving(true);
-    setError("");
-    setMessage("");
-    if (!isSupabaseConfigured || !supabase) {
-      setMessage("Demo commitment saved locally.");
-      setSaving(false);
-      return;
-    }
-    const numeric = (value: string) => value.trim() === "" ? null : Number(value);
-    const percentage = (value: string) => value.trim() === "" ? null : Number(value) / 100;
-    if (selected.source === "database" && selected.store_id) {
-      const { error: databaseError } = await supabase.from("kpi_goal_commitments").upsert({
-        store_id: selected.store_id, week_end: addIsoDays(weekEnd, 7),
-        goals: { sales: numeric(draft.supervisor_sales_goal), labor: percentage(draft.supervisor_labor_goal), splh: numeric(draft.supervisor_splh_goal), food_variance: percentage(draft.supervisor_food_variance_goal), load: numeric(draft.supervisor_load_goal), adt: numeric(draft.supervisor_adt_goal) },
-        focus_area: draft.focus_area, action_plan: draft.action_plan, owner: draft.owner, updated_by: profile.id, updated_at: new Date().toISOString(),
-      }, { onConflict: "store_id,week_end" });
-      if (databaseError) { setError(databaseError.message); setSaving(false); return; }
-      setMessage(`Store ${selected.store} goals saved for ${formatWeekRange(addIsoDays(weekEnd,1),addIsoDays(weekEnd,7))}. Completed results are unchanged.`); setSaving(false); await loadDashboard(); return;
-    }
-    const { data, error: invokeError } = await supabase.functions.invoke("kpi-bridge", {
-      body: {
-        action: "update_commitment",
-        week_end: weekEnd,
-        store: selected.store,
-        changes: {
-          supervisor_sales_goal: numeric(draft.supervisor_sales_goal),
-          focus_area: draft.focus_area,
-          action_plan: draft.action_plan,
-          owner: draft.owner,
-          supervisor_labor_goal: percentage(draft.supervisor_labor_goal),
-          supervisor_splh_goal: numeric(draft.supervisor_splh_goal),
-          supervisor_food_variance_goal: percentage(draft.supervisor_food_variance_goal),
-          supervisor_load_goal: numeric(draft.supervisor_load_goal),
-          supervisor_adt_goal: numeric(draft.supervisor_adt_goal),
-        },
-      },
-    });
-    if (invokeError || !data?.ok) {
-      setError(data?.error || invokeError?.message || "The commitment could not be saved.");
-      setSaving(false);
-      return;
-    }
-    const updated = data.result as Commitment;
-    setCommitments((current) => current.map((item) => item.store === updated.store ? updated : item));
-    setMessage(`Store ${updated.store} was updated in Google Sheets.`);
-    setSaving(false);
-  };
-
   const metrics = selected ? [
     { name: "Sales", trajectory: selected.sales.model_projection, suggested: selected.sales.recommended_goal, finalGoal: selected.sales.final_goal, previousGoal: selected.sales.previous_goal, previousSource: selected.sales.previous_goal_source, actual: selected.sales.actual, status: selected.sales.status, overridden: selected.sales.supervisor_goal !== null },
     { name: "Labor", trajectory: selected.labor.trajectory, suggested: selected.labor.suggested_goal, finalGoal: selected.labor.final_goal, previousGoal: selected.labor.previous_goal, previousSource: selected.labor.previous_goal_source, actual: selected.labor.actual, status: selected.labor.status, overridden: selected.labor.supervisor_goal !== null },
@@ -774,6 +670,7 @@ export default function KPITracker({ profile }: { profile: Profile }) {
     ? weeklyMetrics.map((item) => ({ store: item.store, status: "Weekly results" }))
     : commitments.map((item) => ({ store: item.store, status: item.overall_status }));
   const refreshCurrentView = () => loadDashboard();
+  const forecastSummary = scopedForecasts.length > 0 && <section className="kpi-forecast-summary"><article><span>Shared sales forecast</span><strong>{formatCurrency(projectedSalesTotal, 2)}</strong><small>{scopedForecasts.length} store{scopedForecasts.length === 1 ? "" : "s"} generated</small></article><article><span>Expected range</span><strong>{formatCurrency(projectedLowTotal, 0)}–{formatCurrency(projectedHighTotal, 0)}</strong><small>Confidence-adjusted range</small></article><article><span>Forecast confidence</span><strong>{averageForecastConfidence.toFixed(0)}%</strong><small>Average across this view</small></article></section>;
 
   const levelControls = access.canViewAll && (
     <div className="kpi-view-switcher" role="tablist" aria-label="KPI view level">
@@ -786,30 +683,30 @@ export default function KPITracker({ profile }: { profile: Profile }) {
   return (
     <div className="page kpi-page">
       <section className="page-heading heading-with-action">
-        <div><p className="eyebrow">Performance command center</p><h1>KPI Dashboard</h1><p>Compare the company, focus on a Area Supervisor group, or open one store’s weekly plan.</p></div>
+        <div><p className="eyebrow">Performance command center</p><h1>KPI Dashboard</h1><p>Review period commitments, weekly results, and area priorities.</p></div>
         <div className="kpi-week-controls"><label>Results week ending<input type="date" value={weekEnd} onChange={(event) => setWeekEnd(event.target.value)} /></label><button className="button secondary" onClick={() => void refreshCurrentView()} disabled={currentLoading}><RefreshCw size={17} /> Refresh</button></div>
       </section>
 
       <section className="kpi-planning-horizon">
         <article className="actual"><span>Reviewing actuals</span><strong>{formatWeekRange(addIsoDays(weekEnd, -6), weekEnd)}</strong><small>Completed Monday–Sunday results</small></article>
-        <article className="current"><span>Current week</span><strong>{formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}</strong><small>{sharedForecasts.length} forecasts · {currentGoalCount} goal plans</small></article>
+        <article className="current"><span>Current week</span><strong>{formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}</strong><small>{sharedForecasts.length} forecasts{dashboardMode === "commitments" ? " · " + currentGoalCount + " saved goal plans" : ""}</small></article>
         <article className="next"><span>Following week</span><strong>{formatWeekRange(addIsoDays(weekEnd, 8), addIsoDays(weekEnd, 14))}</strong><small>{nextWeekForecasts.length} advance forecasts</small></article>
       </section>
 
       {error && <p className="inline-message kpi-error">{error}</p>}
-      {message && <p className="inline-message"><CheckCircle2 size={17} /> {message}</p>}
 
       <div className="kpi-dashboard-mode" role="tablist" aria-label="Dashboard detail">
-        <button role="tab" aria-selected={dashboardMode === "commitments"} className={dashboardMode === "commitments" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("commitments")}><LayoutList size={18} /><span>Commitments<small>Goals, status, and action plans</small></span></button>
-        <button role="tab" aria-selected={dashboardMode === "details"} className={dashboardMode === "details" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("details")}><TableProperties size={18} /><span>Weekly metric totals<small>Every imported KPI in one view</small></span></button>
-        <button role="tab" aria-selected={dashboardMode === "trends"} className={dashboardMode === "trends" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("trends")}><BarChart3 size={18}/><span>Trends<small>Compare progress over time</small></span></button>
-        <button role="tab" aria-selected={dashboardMode === "rally"} className={dashboardMode === "rally" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("rally")}><Trophy size={18}/><span>Performance Rally<small>Watch stores and regions move</small></span></button>
-        {['admin','supervisor'].includes(profile.role)&&<button role="tab" aria-selected={dashboardMode === "plans"} className={dashboardMode === "plans" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("plans")}><Target size={18}/><span>Regional plans<small>Reports, actions, and follow-up</small></span></button>}
-        {['admin','supervisor'].includes(profile.role)&&<button role="tab" aria-selected={dashboardMode === "followup"} className={dashboardMode === "followup" ? "active" : ""} onClick={() => (!reportDirty || window.confirm('Discard unsaved report changes?')) && setDashboardMode("followup")}><BellRing size={18}/><span>Follow-Up<small>Released plans needing action</small></span>{followupActionCount>0&&<b className="kpi-tab-notification" aria-label={`${followupActionCount} plans need action`}>{followupActionCount>99?'99+':followupActionCount}</b>}</button>}
+        <button role="tab" aria-selected={dashboardMode === "periods"} className={dashboardMode === "periods" ? "active" : ""} onClick={() => setDashboardMode("periods")}><LayoutList size={18} /><span>Period Commitments<small>Goals, weekly progress, and area focus</small></span></button>
+        <button role="tab" aria-selected={dashboardMode === "details"} className={dashboardMode === "details" ? "active" : ""} onClick={() => setDashboardMode("details")}><TableProperties size={18} /><span>Weekly metric totals<small>Every imported KPI in one view</small></span></button>
+        <button role="tab" aria-selected={dashboardMode === "trends"} className={dashboardMode === "trends" ? "active" : ""} onClick={() => setDashboardMode("trends")}><BarChart3 size={18}/><span>Trends<small>Compare progress over time</small></span></button>
+        <button role="tab" aria-selected={dashboardMode === "rally"} className={dashboardMode === "rally" ? "active" : ""} onClick={() => setDashboardMode("rally")}><Trophy size={18}/><span>Performance Rally<small>Watch stores and regions move</small></span></button>
+        <button role="tab" aria-selected={dashboardMode === "history" || dashboardMode === "commitments"} className={dashboardMode === "history" || dashboardMode === "commitments" ? "active" : ""} onClick={() => setDashboardMode("history")}><Target size={18}/><span>KPI history<small>Prior commitments and plans</small></span></button>
 
       </div>
 
-      {dashboardMode === 'trends' ? (currentLoading ? <p>Loading trends…</p> : <KPITrends history={historyRows} stores={trendStores}/>) : dashboardMode === 'rally' ? (currentLoading ? <p>Loading Performance Rally…</p> : <KPIPerformanceRally profile={profile} history={historyRows} stores={trendStores} groups={access.supervisorGroups} assignedStores={access.assignedStores} onOpenPlans={() => setDashboardMode('plans')}/>) : dashboardMode === 'plans' || dashboardMode === 'followup' ? <KPIRegionalPlans profile={profile} weekEnd={weekEnd} groups={access.supervisorGroups} onDirtyChange={setReportDirty} mode={dashboardMode === 'followup'?'followup':'plans'} onActionCount={setFollowupActionCount}/> : <>
+      {dashboardMode === 'periods' ? <>{scopedNextForecasts.length > 0 && <section className="kpi-forward-forecast"><div><span>Following-week outlook</span><strong>{formatCurrency(nextProjectedSalesTotal, 2)}</strong><small>{scopedNextForecasts.length} stores · {nextAverageConfidence.toFixed(0)}% average confidence</small></div></section>}{forecastSummary}{currentLoading ? <p>Loading period stores…</p> : <KPIPeriodCommitments profile={profile} stores={trendStores} groups={access.supervisorGroups} assignedStores={access.assignedStores}/>}</> :
+      dashboardMode === 'history' ? <><button className="button secondary kpi-history-toggle" onClick={() => setDashboardMode('commitments')}>Open weekly commitment history</button>{['admin','supervisor'].includes(profile.role) && <KPIRegionalArchive/>}</> :
+      dashboardMode === 'trends' ? (currentLoading ? <p>Loading trends…</p> : <KPITrends history={historyRows} stores={trendStores}/>) : dashboardMode === 'rally' ? (currentLoading ? <p>Loading Performance Rally…</p> : <KPIPerformanceRally profile={profile} history={historyRows} stores={trendStores} groups={access.supervisorGroups} assignedStores={access.assignedStores} onOpenPlans={() => setDashboardMode('periods')}/>) : <>
       {levelControls}
       {viewLevel === "supervisor" && access.canViewAll && (
         <section className="kpi-scope-bar"><label>Area Supervisor group<select disabled={profile.role === "supervisor"} value={selectedGroup?.id ?? ""} onChange={(event) => setSelectedSupervisor(event.target.value)}>{(profile.role === "supervisor" ? access.supervisorGroups.filter((group) => group.id === profile.id) : access.supervisorGroups).map((group) => <option value={group.id} key={group.id}>{group.name} · {group.stores.length} stores</option>)}</select></label><p>Showing {selectedGroup?.stores.map(storeLabel).join(", ") || "no assigned stores"}</p></section>
@@ -845,16 +742,16 @@ export default function KPITracker({ profile }: { profile: Profile }) {
         )
       ) : commitments.length === 0 ? (
         <>
-          {scopedForecasts.length > 0 && <section className="kpi-forecast-summary"><article><span>Shared sales forecast</span><strong>{formatCurrency(projectedSalesTotal, 2)}</strong><small>{scopedForecasts.length} store{scopedForecasts.length === 1 ? "" : "s"} generated</small></article><article><span>Expected range</span><strong>{formatCurrency(projectedLowTotal, 0)}–{formatCurrency(projectedHighTotal, 0)}</strong><small>Confidence-adjusted range</small></article><article><span>Forecast confidence</span><strong>{averageForecastConfidence.toFixed(0)}%</strong><small>Average across this view</small></article></section>}
+          {forecastSummary}
           <div className="empty-card"><Target /><h2>{scopedForecasts.length > 0 ? "Forecast ready; actuals not posted yet" : "No commitments found"}</h2><p>{scopedForecasts.length > 0 ? "This future week is using the shared Labor and KPI forecast. KPI actuals and commitments will appear after weekly data is imported." : "There are no visible store rows for this week, or your store assignment still needs to be configured."}</p></div>
         </>
       ) : (
         <>
-          {scopedForecasts.length > 0 && <section className="kpi-forecast-summary"><article><span>Shared sales forecast</span><strong>{formatCurrency(projectedSalesTotal, 2)}</strong><small>{scopedForecasts.length} store{scopedForecasts.length === 1 ? "" : "s"} generated</small></article><article><span>Expected range</span><strong>{formatCurrency(projectedLowTotal, 0)}–{formatCurrency(projectedHighTotal, 0)}</strong><small>Confidence-adjusted range</small></article><article><span>Forecast confidence</span><strong>{averageForecastConfidence.toFixed(0)}%</strong><small>Average across this view</small></article></section>}
+          {forecastSummary}
           <section className="kpi-summary-grid"><article><BarChart3 size={21} /><span>{viewLevel === "supervisor" ? "Group stores" : viewLevel === "store" ? "Selected store" : "Company stores"}</span><strong>{scopedCommitments.length}</strong></article><article><Target size={21} /><span>Goals achieved</span><strong>{measuredGoals ? `${goalsMet}/${measuredGoals}` : "Pending"}</strong></article><article><Trophy size={21} /><span>Current leader</span><strong className="kpi-leader">{rankings[0] && score(rankings[0]).percent !== null ? storeLabel(rankings[0].store) : "Pending"}</strong></article></section>
           {viewLevel !== "store" ? (
             <section className="panel table-panel kpi-leaderboard kpi-monday-review">
-              <div className="table-toolbar"><div><p className="eyebrow">Monday leadership review</p><h2>{viewLevel === "company" ? "Company commitments" : `${selectedGroup?.name ?? "Area Supervisor"} commitments`}</h2><p>Review the commitment for {formatWeekRange(addIsoDays(weekEnd, -6), weekEnd)}, compare the actual result, then open a store to set its plan for {formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}.</p></div></div>
+              <div className="table-toolbar"><div><p className="eyebrow">Monday leadership review</p><h2>{viewLevel === "company" ? "Company commitments" : `${selectedGroup?.name ?? "Area Supervisor"} commitments`}</h2><p>Review the commitment for {formatWeekRange(addIsoDays(weekEnd, -6), weekEnd)}, compare the actual result, then open a store to review its saved plan for {formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}.</p></div></div>
               <div className="kpi-performance-legend"><span className="hit">Hit</span><span className="close">Close</span><span className="miss">Missed</span><small>Close means within $500 sales, 0.3 labor points, $1 SPLH, 0.2 food points, or 0.5 minute for Load and ADT.</small></div>
               <div className="responsive-table kpi-sticky-table kpi-ranking-sticky"><table><thead><tr><th>Rank</th><th>Store</th><th>Previous commitment</th><th>Actual result</th><th>Where we landed</th><th>New commitment</th><th>Monday action</th></tr></thead><tbody>{rankings.map((item, index) => {
                 const itemScore = score(item);
@@ -868,40 +765,26 @@ export default function KPITracker({ profile }: { profile: Profile }) {
                   <td><div className="kpi-review-metrics">{reviewRows.map((metric) => <span className={`kpi-result-value ${statusClass(metric.status)}`} key={metric.name}><small>{metric.name}</small><strong>{displayCommitmentValue(metric.name, metric.actual, "Pending")}</strong></span>)}</div></td>
                   <td><strong className="kpi-review-score">{itemScore.percent === null ? "No prior commitment" : `${itemScore.hits}/${itemScore.total} met`}</strong>{missed.length > 0 && <div className="kpi-miss-list">{missed.map((metric) => <span key={metric.name}>{metric.name}</span>)}</div>}{close.length > 0 && <div className="kpi-close-list">{close.map((metric) => <span key={metric.name}>{metric.name} close</span>)}</div>}{missed.length === 0 && close.length === 0 && itemScore.total > 0 ? <span className="kpi-all-met">All measured goals met</span> : itemScore.total === 0 ? <small className="kpi-score-detail">The first comparison appears after a prior-week commitment exists.</small> : null}</td>
                   <td><div className="kpi-review-metrics">{reviewRows.map((metric) => <span key={metric.name}><small>{metric.name}</small><strong>{displayCommitmentValue(metric.name, metric.next, "Suggested")}</strong></span>)}</div></td>
-                  <td><button className="button secondary kpi-plan-button" onClick={() => { setSelectedStore(item.store); setViewLevel("store"); }}>Review &amp; set plan</button></td>
+                  <td><button className="button secondary kpi-plan-button" onClick={() => { setSelectedStore(item.store); setViewLevel("store"); }}>Review plan</button></td>
                 </tr>;
               })}</tbody></table></div>
             </section>
           ) : selected && (
             <div className="kpi-layout">
-              <section className="panel table-panel kpi-results"><div className="table-toolbar"><div><p className="eyebrow">{storeLabel(selected.store)}</p><h2>Monday performance plan</h2><p>Close the loop on {formatWeekRange(addIsoDays(weekEnd, -6), weekEnd)}, then set the commitment for {formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}.</p>{selected.uses_automatic_previous_goals && <span className="kpi-auto-commitment">Automatic comparisons are saved. Older gaps use estimates from earlier results.</span>}</div><span className={`kpi-overall ${selected.overall_status.toLowerCase().replaceAll(" ", "-")}`}>{selected.overall_status}</span></div><div className="kpi-performance-legend"><span className="hit">Hit</span><span className="close">Close</span><span className="miss">Missed</span></div><div className="responsive-table kpi-sticky-table kpi-metric-sticky"><table><thead><tr><th>Metric</th><th>Previous commitment</th><th>Actual result</th><th>Result</th><th>Trajectory</th><th>Suggested</th><th>New commitment</th></tr></thead><tbody>{metrics.map(({ name, trajectory, suggested, finalGoal, previousGoal, previousSource, actual, status, overridden }) => <tr className={`kpi-performance-row ${statusClass(status)}`} key={name}><td><strong>{name}</strong></td><td>{displayCommitmentValue(name, previousGoal ?? "", "Not set")}{previousSource === "automatic" && <small className="kpi-auto-goal-note">Auto suggested</small>}</td><td><strong>{displayCommitmentValue(name, actual, "Pending")}</strong></td><td><span className={`kpi-status ${statusClass(status)}`}>{status || "Pending"}</span></td><td>{displayCommitmentValue(name, trajectory, "—")}</td><td>{displayCommitmentValue(name, suggested, "—")}</td><td><strong>{displayCommitmentValue(name, finalGoal, "—")}</strong><small className={`kpi-goal-source ${overridden ? "supervisor" : "suggested"}`}>{overridden ? "Area Supervisor override" : "Suggested default"}</small></td></tr>)}</tbody></table></div></section>
-              <form className="panel kpi-editor" onSubmit={save}>
-                <div className="panel-heading"><div><p className="eyebrow">Area Supervisor commitment</p><h2>Set the weekly plan</h2><p>Applies to {formatWeekRange(addIsoDays(weekEnd,1),addIsoDays(weekEnd,7))}. Past results stay locked.</p></div><Target size={23} /></div>
-                <div className="kpi-goal-grid">
-                  <label>Sales goal<div className="kpi-input-affix prefix"><span>$</span><input type="number" step="1" value={draft.supervisor_sales_goal} placeholder={selected.sales.recommended_goal} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_sales_goal: event.target.value })} /></div><small>Blank uses the suggested goal.</small></label>
-                  <label>Labor goal<div className="kpi-input-affix suffix"><input type="number" step="0.1" value={draft.supervisor_labor_goal} placeholder={formatPercent(numericValue(selected.labor.suggested_goal)).replace("%", "")} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_labor_goal: event.target.value })} /><span>%</span></div><small>Blank uses the suggested goal.</small></label>
-                  <label>SPLH goal<div className="kpi-input-affix prefix"><span>$</span><input type="number" step="0.01" value={draft.supervisor_splh_goal} placeholder={selected.splh.suggested_goal} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_splh_goal: event.target.value })} /></div><small>Blank uses the suggested goal.</small></label>
-                  <label>Food variance goal<div className="kpi-input-affix suffix"><input type="number" step="0.1" value={draft.supervisor_food_variance_goal} placeholder={formatPercent(numericValue(selected.food_variance.suggested_goal)).replace("%", "")} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_food_variance_goal: event.target.value })} /><span>%</span></div><small>Blank uses the suggested goal.</small></label>
-                  <label>Load goal<input type="number" step="0.1" value={draft.supervisor_load_goal} placeholder={selected.load.suggested_goal} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_load_goal: event.target.value })} /><small>Blank uses the suggested goal.</small></label>
-                  <label>ADT goal<input type="number" step="0.1" value={draft.supervisor_adt_goal} placeholder={selected.adt.suggested_goal} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, supervisor_adt_goal: event.target.value })} /><small>Blank uses the suggested goal.</small></label>
-                </div>
-                <label>Focus area<select value={draft.focus_area} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, focus_area: event.target.value })}><option value="">Select a focus</option>{focusAreas.map((area) => <option key={area}>{area}</option>)}</select></label>
-                <label>Owner<input value={draft.owner} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, owner: event.target.value })} placeholder="Person accountable for the plan" /></label>
-                <label>Action plan<textarea rows={5} value={draft.action_plan} disabled={!canEditSelected} onChange={(event) => setDraft({ ...draft, action_plan: event.target.value })} placeholder="What will the store do differently this week?" /></label>
-                {canEditSelected ? <button className="button primary full" disabled={saving}><Save size={17} />{saving ? "Saving commitment…" : "Save commitment"}</button> : <p className="security-note">Completed weeks are read-only. Select the latest completed results week to set current-week goals; only administrators and the assigned Area Supervisor may edit.</p>}
-              </form>
+              <section className="panel table-panel kpi-results"><div className="table-toolbar"><div><p className="eyebrow">{storeLabel(selected.store)}</p><h2>Weekly commitment record</h2><p>Review results for {formatWeekRange(addIsoDays(weekEnd, -6), weekEnd)} and the commitment recorded for {formatWeekRange(addIsoDays(weekEnd, 1), addIsoDays(weekEnd, 7))}.</p>{selected.uses_automatic_previous_goals && <span className="kpi-auto-commitment">Automatic comparisons are saved. Older gaps use estimates from earlier results.</span>}</div><span className={`kpi-overall ${selected.overall_status.toLowerCase().replaceAll(" ", "-")}`}>{selected.overall_status}</span></div><div className="kpi-performance-legend"><span className="hit">Hit</span><span className="close">Close</span><span className="miss">Missed</span></div><div className="responsive-table kpi-sticky-table kpi-metric-sticky"><table><thead><tr><th>Metric</th><th>Previous commitment</th><th>Actual result</th><th>Result</th><th>Trajectory</th><th>Suggested</th><th>New commitment</th></tr></thead><tbody>{metrics.map(({ name, trajectory, suggested, finalGoal, previousGoal, previousSource, actual, status, overridden }) => <tr className={`kpi-performance-row ${statusClass(status)}`} key={name}><td><strong>{name}</strong></td><td>{displayCommitmentValue(name, previousGoal ?? "", "Not set")}{previousSource === "automatic" && <small className="kpi-auto-goal-note">Auto suggested</small>}</td><td><strong>{displayCommitmentValue(name, actual, "Pending")}</strong></td><td><span className={`kpi-status ${statusClass(status)}`}>{status || "Pending"}</span></td><td>{displayCommitmentValue(name, trajectory, "—")}</td><td>{displayCommitmentValue(name, suggested, "—")}</td><td><strong>{displayCommitmentValue(name, finalGoal, "—")}</strong><small className={`kpi-goal-source ${overridden ? "supervisor" : "suggested"}`}>{overridden ? "Area Supervisor override" : "Suggested default"}</small></td></tr>)}</tbody></table></div></section>
+              <section className="panel kpi-period"><h3>Saved weekly plan</h3><div><small>Focus</small><p>{selected.accountability.focus_area || "—"}</p></div><div><small>Owner</small><p>{selected.accountability.owner || "—"}</p></div><div><small>Action plan</small><p>{selected.accountability.action_plan || "—"}</p></div></section>
             </div>
           )}
         </>
       )}
-      {!currentLoading && companyRankings.length > 0 && <section className="panel kpi-company-ranks">
+      </>}
+      {["periods","details","commitments"].includes(dashboardMode) && !currentLoading && companyRankings.length > 0 && <section className="panel kpi-company-ranks">
         <div className="table-toolbar"><div><p className="eyebrow">Company comparison · {companyStoreCount} active stores</p><h2>Six KPI rankings</h2><p>Sales has two independent ranks: weekly dollars and PCYA growth. #1 is best. Ties share a rank; N/A is excluded from that metric.</p></div></div>
         <div className="responsive-table kpi-sticky-table kpi-store-sticky"><table><thead><tr><th>Store</th>{rankingMetrics.map((metric) => <th key={metric.key}>{metric.label}<small className="kpi-score-detail">{metric.lower ? "Lower is better" : "Higher is better"}</small></th>)}</tr></thead><tbody>
           {companyRankings.filter((row) => viewLevel === "company" || (viewLevel === "store" ? row.store === selectedStore : selectedGroup?.stores.includes(row.store))).map((row) => <tr key={row.store_id}><th scope="row">{row.name}<small className="kpi-score-detail">{row.store}</small></th>{rankingMetrics.map((metric) => { const entry = row.metrics[metric.key]; return <td key={metric.key}><strong>{entry.rank === null ? "N/A" : (entry.tied ? "T" : "") + entry.rank + " of " + entry.eligible}</strong><small className="kpi-score-detail">{entry.value === null ? metric.key === "pcya" ? "No comparable prior-year sales" : "No result" : metric.format === "percent" ? (entry.value * 100).toFixed(2) + "%" : metric.format === "currency" ? formatCurrency(entry.value, 2) : entry.value.toFixed(2) + " min"}</small></td>; })}</tr>)}
         </tbody></table></div>
         <p className="security-note">Ranks use the selected week's actual results across the company, regardless of this view's filter. PCYA compares only stores with positive prior-year sales. Food variance uses the reported signed variance.</p>
       </section>}
-      </>}
     </div>
   );
 }

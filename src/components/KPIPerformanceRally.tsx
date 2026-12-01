@@ -3,6 +3,7 @@ import { CalendarDays, ChevronRight, Pause, Play, RotateCcw, Trophy, Users } fro
 import type { Profile } from '../types';
 import { metricValue, rankingMetrics, type RankingKey } from '../../supabase/functions/kpi-dashboard/analytics';
 import { kpiDisplay } from './KPITrends';
+import { kpiPeriod } from '../lib/kpiPeriods';
 
 type HistoryRow = { store_id: string; week_end: string; metrics: Record<string, unknown> };
 type RallyStore = { id: string; name: string; store_number: string | null };
@@ -23,13 +24,7 @@ const shortDate = (value: string) => new Date(`${value}T12:00:00`).toLocaleDateS
 const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 
 function periodLabel(end: string) {
-  const anchor = new Date('2026-11-30T12:00:00');
-  const date = new Date(`${end}T12:00:00`);
-  const difference = Math.floor((date.getTime() - anchor.getTime()) / 604800000);
-  const absolutePeriod = 12 + Math.floor(difference / 4);
-  const year = 2026 + Math.floor(absolutePeriod / 13);
-  const period = ((absolutePeriod % 13) + 13) % 13 + 1;
-  return `P${period} ${year}`;
+  return kpiPeriod(end).label.replace(' · ', ' ');
 }
 
 function storeLabel(store: RallyStore) { return store.store_number ? `${store.name} · ${store.store_number}` : store.name; }
