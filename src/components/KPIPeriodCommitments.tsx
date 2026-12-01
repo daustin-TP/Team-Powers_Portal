@@ -197,6 +197,7 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
   const [notice,setNotice] = useState('');
   const [assigning,setAssigning] = useState(false);
   const period = kpiPeriod(start);
+  const selectedWeek = period.weeks.indexOf(view) + 1;
   const area = profile.role === 'supervisor' ? groups.find(group => group.id === profile.id) : groups.find(group => group.id === groupId);
   const scoped = stores.filter(store => profile.role === 'admin' ? !area || area.store_ids?.includes(store.id) : assignedStores.some(id => id === store.id || id === store.store_number));
   const state = usePeriodData(start,scoped.map(store => store.id).join(','),area?.id);
@@ -221,14 +222,17 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
       <label>Results through<select value={view} onChange={e => {setView(e.target.value);setAssignment(null);}}><option value="latest">Latest available</option>{period.weeks.map((week,index) => <option key={week} value={week}>Week {index+1} · {shortDate(week)}</option>)}{state.data.official.length > 0 && <option value="official">Official period report</option>}</select></label></div>
     </div>
     {state.loading ? <p>Loading period results…</p> : state.error ? <p role="alert">{state.error}</p> : !selected ? <p>No assigned stores are available for this view.</p> : <>
-      <div className="period-heading"><small>Period result against commitment · Change from the prior week</small><div className="period-controls"><span className="kpi-status hit">On goal</span><span className="kpi-status close">Close</span><span className="kpi-status miss">Off goal</span></div></div>
+      <div className="period-heading"><small>{selectedWeek ? `Week ${selectedWeek} actuals against period commitments` : 'Period result against commitment'} · Change from the prior week</small><div className="period-controls"><span className="kpi-status hit">On goal</span><span className="kpi-status close">Close</span><span className="kpi-status miss">Off goal</span></div></div>
       <div className="responsive-table period-matrix"><table><thead><tr><th rowSpan={2}>Store</th><th colSpan={cost.length}>Cost</th><th colSpan={service.length}>Service</th></tr><tr>{periodMetrics.map(metric => <th key={metric.key}>{metric.label}</th>)}</tr></thead><tbody>
       {rows.map(row => {
         const expanded = selection.id === row.store.id;
         const detailId = `period-detail-${row.store.id}`;
         return <Fragment key={row.store.id}>
           <tr><th scope="row">{storeName(row.store)}<small>{row.official ? 'Official report' : row.commitment?.confirmed_at ? 'Confirmed' : row.commitment ? 'Draft goals' : 'Goals pending'}</small></th>{row.metrics.map((item,index) => {
-            const {metric,status,latestActual,previous} = item;
+            const {metric,latestActual,previous} = item;
+            const displayed = selectedWeek ? latestActual : item.actual;
+            const status = selectedWeek ? periodStatus(metric,displayed,item.target) : item.status;
+            const estimate = selectedWeek && item.actual !== null ? format(metric,item.actual) : null;
             const delta = latestActual !== null && previous !== null ? latestActual - previous : null;
             const active = expanded && selection.index === index;
             let movement = status.label;
@@ -237,8 +241,8 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
               const better = metric.lower ? delta < 0 : delta > 0;
               movement = Math.abs(delta) < 1e-8 ? 'Steady' : `${delta > 0 ? '↑' : '↓'} ${magnitude} ${better ? 'better' : 'worse'}`;
             }
-            return <td key={metric.key}><button type="button" className={`period-cell ${status.className}`} aria-expanded={active} aria-controls={active ? detailId : undefined} aria-label={`${row.store.name} ${metric.label}, ${format(metric,item.actual)}, goal ${format(metric,item.target)}, ${status.label}${movement !== status.label ? `, ${movement}` : ''}`} onClick={() => setSelection({id:active ? '' : row.store.id,index})}>
-              <strong>{format(metric,item.actual)}</strong><small>Goal {format(metric,item.target)}</small><small>{movement}</small>
+            return <td key={metric.key}><button type="button" className={`period-cell ${status.className}`} aria-expanded={active} aria-controls={active ? detailId : undefined} aria-label={`${row.store.name} ${metric.label}, ${format(metric,displayed)}, goal ${format(metric,item.target)}, ${status.label}${movement !== status.label ? `, ${movement}` : ''}${estimate ? `, period estimate ${estimate}` : ''}`} onClick={() => setSelection({id:active ? '' : row.store.id,index})}>
+              <strong>{format(metric,displayed)}</strong><small>Goal {format(metric,item.target)}</small><small>{movement}</small>{estimate && <small>Period est. {estimate}</small>}
             </button></td>;
           })}</tr>
           {expanded && <tr><td colSpan={periodMetrics.length+1}><div className="period-inline-details" id={detailId}>
