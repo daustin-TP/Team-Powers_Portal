@@ -28,6 +28,15 @@ test("promotion email claims are service-only and private payroll notes aren't s
   const claim = migration.slice(migration.indexOf("create function public.claim_leadership_promotion_reminders"));
   assert.doesNotMatch(claim, /promotion_notes|outcome/);
   assert.match(claim, /p\.completed_at is null/);
-  assert.match(worker, /eq\("reviewer_id",reminder\.reviewer_id\).*\.is\("completed_at",null\)/);
+  assert.match(worker, /eq\("due_date",reminder\.due_date\).*\.is\("completed_at",null\)/);
   assert.match(worker, /searchParams\.set\("evaluations","promotions"\)/);
+});
+
+test("promotion reminders use an active admin reviewer or the recording admin", () => {
+  const migration = read("../supabase/migrations/20261202161732_restrict_promotion_reminders_to_admins.sql");
+  const worker = read("../supabase/functions/evaluation-reminders/index.ts");
+  assert.match(migration, /profile\.id in \(p\.reviewer_id,p\.created_by\).*profile\.active.*profile\.role='admin'/);
+  assert.match(migration, /order by \(profile\.id=p\.reviewer_id\) desc/);
+  assert.match(worker, /\.eq\("role","admin"\)\.eq\("active",true\)/);
+  assert.match(worker, /to:recipient\.email\.trim\(\)/);
 });

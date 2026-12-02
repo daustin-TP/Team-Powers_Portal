@@ -20,7 +20,7 @@ type Evaluation = { member_id: string; evaluation_type: string; due_date: string
 type Candidate = { member: Member; evaluationType: string; dueDate: string; event: "available" | "past_due"; notificationDate: string };
 type PromotionReminder = {
   promotion_id: string; reviewer_id: string; due_date: string; event: "upcoming" | "due"; attempt: number;
-  employee_name: string; promoted_role: PromotionRole; reviewer_name: string | null; email: string; store_name: string | null;
+  employee_name: string; promoted_role: PromotionRole; store_name: string | null;
 };
 
 function candidateFor(member: Member, detail: Detail, evaluations: Evaluation[], today: string): Candidate | null {
@@ -72,20 +72,25 @@ async function sendPromotionReminders(db: ReturnType<typeof createClient>, confi
   for (const reminder of (data ?? []) as PromotionReminder[]) {
     const mark = (payload: Record<string,unknown>) => db.from("leadership_promotion_notifications").update(payload)
       .eq("promotion_id",reminder.promotion_id).eq("reviewer_id",reminder.reviewer_id).eq("due_date",reminder.due_date).eq("event",reminder.event).eq("attempts",reminder.attempt);
-    const current = await db.from("leadership_promotions").select("id").eq("id",reminder.promotion_id)
-      .eq("reviewer_id",reminder.reviewer_id).eq("due_date",reminder.due_date).is("completed_at",null).maybeSingle();
+    const current = await db.from("leadership_promotions").select("reviewer_id,created_by").eq("id",reminder.promotion_id)
+      .eq("due_date",reminder.due_date).is("completed_at",null).maybeSingle();
     if (current.error) { failed++; continue; }
     if (!current.data) continue;
+    const priority = [current.data.reviewer_id,current.data.created_by];
+    const admins = await db.from("profiles").select("id,email,full_name").in("id",priority).eq("role","admin").eq("active",true);
+    if (admins.error) { failed++; continue; }
+    const recipient = priority.map(id => admins.data?.find(admin => admin.id===id)).find(admin => admin?.email?.trim());
+    if (!recipient || recipient.id!==reminder.reviewer_id) continue;
     const subject = reminder.event === "upcoming" ? "Leadership promotion follow-up coming up" : "Leadership promotion follow-up due";
     const when = reminder.due_date < today ? "was due" : "is due";
     const text = [
-      `Hello ${reminder.reviewer_name || "Team Powers"},`, "",
+      `Hello ${recipient.full_name || "Team Powers"},`, "",
       `The ${promotionRoles[reminder.promoted_role]} promotion review for ${reminder.employee_name} (${reminder.store_name || "Above Store"}) ${when} ${displayDate(reminder.due_date)}.`, "",
       "Open Team Evaluations in DASH to record the review and next steps.", target.toString(),
     ].join("\n");
     try {
       await sendEmailMessage(config,{id:`leadership-${reminder.promotion_id}-${reminder.reviewer_id}-${reminder.due_date}-${reminder.event}`,
-        to:reminder.email,subject,text,html:emailHtml(subject,text,target.toString(),"Leadership follow-up"),fromName:"DASH-OS Evaluations"});
+        to:recipient.email.trim(),subject,text,html:emailHtml(subject,text,target.toString(),"Leadership follow-up"),fromName:"DASH-OS Evaluations"});
       const saved = await mark({sent_at:new Date().toISOString(),leased_until:null,last_error:null});
       if (saved.error) failed++; else sent++;
     } catch (cause) {
