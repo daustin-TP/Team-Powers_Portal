@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.110.9";
-import { emailConfig, emailDeliveryFailure, sendEmailMessage } from "../payroll/email.ts";
+import { emailConfig, emailDeliveryFailure, sendEmailMessage, type EmailConfig } from "../payroll/email.ts";
+import { promotionRoles, type PromotionRole } from "../_shared/leadershipPromotions.ts";
 
 const LIVE_DATE = "2026-11-01";
 const PORTAL_URL = Deno.env.get("DASH_OS_URL")?.trim() || "https://team-powers-portal.daustin-15d.workers.dev/";
@@ -17,6 +18,10 @@ type Member = { id: string; store_id: string; display_name: string };
 type Detail = { member_id: string; hire_date: string | null; rehire_date: string | null; evaluation_anniversary: string | null };
 type Evaluation = { member_id: string; evaluation_type: string; due_date: string; evaluation_date: string | null; status: string; next_evaluation_type: string | null; next_evaluation_date: string | null };
 type Candidate = { member: Member; evaluationType: string; dueDate: string; event: "available" | "past_due"; notificationDate: string };
+type PromotionReminder = {
+  promotion_id: string; reviewer_id: string; due_date: string; event: "upcoming" | "due"; attempt: number;
+  employee_name: string; promoted_role: PromotionRole; reviewer_name: string | null; email: string; store_name: string | null;
+};
 
 function candidateFor(member: Member, detail: Detail, evaluations: Evaluation[], today: string): Candidate | null {
   const employmentDate = detail.rehire_date || detail.hire_date;
@@ -52,9 +57,44 @@ function emailText(name: string, candidates: Candidate[], stores: Map<string, st
   return lines.join("\n");
 }
 
-function emailHtml(title: string, text: string) {
+function emailHtml(title: string, text: string, target = PORTAL_URL, audience = "Manager reminder") {
   const body = escapeHtml(text).replaceAll("\n", "<br>");
-  return `<!doctype html><html><body style="margin:0;background:#eef3f8;font-family:Arial,Helvetica,sans-serif;color:#10233d"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:680px;background:#fff;border:1px solid #dce5ef;border-radius:16px;overflow:hidden"><tr><td style="background:#07111f;padding:24px 28px"><div style="font-size:27px;font-style:italic;font-weight:900"><span style="color:#ff2828">DA</span><span style="color:#168fff">SH</span><span style="color:#fff">os</span></div><div style="color:#a9bbcf;font-size:11px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin-top:5px">Team Powers · Evaluations</div></td></tr><tr><td style="padding:28px"><div style="font-size:12px;color:#0878c9;font-weight:800;letter-spacing:.12em;text-transform:uppercase">Manager reminder</div><h1 style="margin:8px 0 22px;font-size:25px;color:#071a33">${escapeHtml(title)}</h1><div style="padding:18px;background:#f8fbfe;border-left:4px solid #168fff;border-radius:4px;color:#263f5c;font-size:14px;line-height:1.65">${body}</div><div style="margin-top:26px"><a href="${escapeHtml(PORTAL_URL)}" style="display:inline-block;background:#0878c9;color:#fff;text-decoration:none;font-size:14px;font-weight:800;padding:12px 20px;border-radius:8px">Open Team Evaluations</a></div></td></tr><tr><td style="background:#f7fafc;border-top:1px solid #e3eaf2;padding:18px 28px;color:#718096;font-size:11px">Sent securely by DASH-OS for Team Powers.</td></tr></table></td></tr></table></body></html>`;
+  return `<!doctype html><html><body style="margin:0;background:#eef3f8;font-family:Arial,Helvetica,sans-serif;color:#10233d"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:680px;background:#fff;border:1px solid #dce5ef;border-radius:16px;overflow:hidden"><tr><td style="background:#07111f;padding:24px 28px"><div style="font-size:27px;font-style:italic;font-weight:900"><span style="color:#ff2828">DA</span><span style="color:#168fff">SH</span><span style="color:#fff">os</span></div><div style="color:#a9bbcf;font-size:11px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin-top:5px">Team Powers · Evaluations</div></td></tr><tr><td style="padding:28px"><div style="font-size:12px;color:#0878c9;font-weight:800;letter-spacing:.12em;text-transform:uppercase">${escapeHtml(audience)}</div><h1 style="margin:8px 0 22px;font-size:25px;color:#071a33">${escapeHtml(title)}</h1><div style="padding:18px;background:#f8fbfe;border-left:4px solid #168fff;border-radius:4px;color:#263f5c;font-size:14px;line-height:1.65">${body}</div><div style="margin-top:26px"><a href="${escapeHtml(target)}" style="display:inline-block;background:#0878c9;color:#fff;text-decoration:none;font-size:14px;font-weight:800;padding:12px 20px;border-radius:8px">Open Team Evaluations</a></div></td></tr><tr><td style="background:#f7fafc;border-top:1px solid #e3eaf2;padding:18px 28px;color:#718096;font-size:11px">Sent securely by DASH-OS for Team Powers.</td></tr></table></td></tr></table></body></html>`;
+}
+
+async function sendPromotionReminders(db: ReturnType<typeof createClient>, config: EmailConfig, today: string) {
+  const {data,error} = await db.rpc("claim_leadership_promotion_reminders",{as_of:today});
+  if (error) { console.error("Promotion reminder claim failed",error.code); return {sent:0,failed:1}; }
+  let sent = 0;
+  let failed = 0;
+  const target = new URL(PORTAL_URL);
+  target.searchParams.set("evaluations","promotions");
+  for (const reminder of (data ?? []) as PromotionReminder[]) {
+    const mark = (payload: Record<string,unknown>) => db.from("leadership_promotion_notifications").update(payload)
+      .eq("promotion_id",reminder.promotion_id).eq("reviewer_id",reminder.reviewer_id).eq("due_date",reminder.due_date).eq("event",reminder.event).eq("attempts",reminder.attempt);
+    const current = await db.from("leadership_promotions").select("id").eq("id",reminder.promotion_id)
+      .eq("reviewer_id",reminder.reviewer_id).eq("due_date",reminder.due_date).is("completed_at",null).maybeSingle();
+    if (current.error) { failed++; continue; }
+    if (!current.data) continue;
+    const subject = reminder.event === "upcoming" ? "Leadership promotion follow-up coming up" : "Leadership promotion follow-up due";
+    const when = reminder.due_date < today ? "was due" : "is due";
+    const text = [
+      `Hello ${reminder.reviewer_name || "Team Powers"},`, "",
+      `The ${promotionRoles[reminder.promoted_role]} promotion review for ${reminder.employee_name} (${reminder.store_name || "Above Store"}) ${when} ${displayDate(reminder.due_date)}.`, "",
+      "Open Team Evaluations in DASH to record the review and next steps.", target.toString(),
+    ].join("\n");
+    try {
+      await sendEmailMessage(config,{id:`leadership-${reminder.promotion_id}-${reminder.reviewer_id}-${reminder.due_date}-${reminder.event}`,
+        to:reminder.email,subject,text,html:emailHtml(subject,text,target.toString(),"Leadership follow-up"),fromName:"DASH-OS Evaluations"});
+      const saved = await mark({sent_at:new Date().toISOString(),leased_until:null,last_error:null});
+      if (saved.error) failed++; else sent++;
+    } catch (cause) {
+      const delivery = emailDeliveryFailure(cause);
+      await mark({last_error:delivery.message,...(delivery.retryable ? {} : {attempts:5,leased_until:null})});
+      failed++;
+    }
+  }
+  return {sent,failed};
 }
 
 Deno.serve(async (req) => {
@@ -112,5 +152,6 @@ Deno.serve(async (req) => {
       failed += pending.length;
     }
   }
-  return json({ ok: failed === 0, today, candidates: candidates.length, sent, skipped, failed });
+  const promotions = await sendPromotionReminders(db,config,today).catch(() => ({sent:0,failed:1}));
+  return json({ ok: failed === 0 && promotions.failed === 0, today, candidates: candidates.length, sent, skipped, failed, promotion_reminders:promotions });
 });

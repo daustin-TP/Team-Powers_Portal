@@ -130,6 +130,7 @@ export default function App() {
     const link = new URLSearchParams(window.location.search).get("visit_log") ?? window.sessionStorage.getItem("dashos:visit-link");
     return link && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(link) ? link : null;
   });
+  const [linkedPromotions] = useState(() => new URLSearchParams(window.location.search).get("evaluations") === "promotions" || window.sessionStorage.getItem("dashos:promotion-link") === "1");
   const [menuOpen, setMenuOpen] = useState(false);
   const [recentSections, setRecentSections] = useState<PortalSection[]>([]);
   const [requestBadges, setRequestBadges] = useState<RequestBadges>({});
@@ -306,8 +307,10 @@ export default function App() {
       setSection("home");
     }
     window.sessionStorage.removeItem("dashos:visit-link");
+    window.sessionStorage.removeItem("dashos:promotion-link");
     if (linkedVisitId && ["supervisor", "admin"].includes(profile.role)) setSection("supervisor-dashboard");
-  }, [profile, visibleNavigation, linkedVisitId]);
+    if (linkedPromotions && ["supervisor", "admin"].includes(profile.role)) setSection("evaluations");
+  }, [profile, visibleNavigation, linkedVisitId, linkedPromotions]);
 
   const signOut = async () => {
     authRequestId.current += 1;
@@ -377,7 +380,7 @@ export default function App() {
     "supervisor-dashboard": <AreaSupervisorDashboard profile={profile} initialVisitId={linkedVisitId} />,
     "visit-log": <SupervisorVisitLog profile={profile} initialScheduleId={window.sessionStorage.getItem('dashos:visit-schedule')} />,
     hr: <HumanResources profile={profile} />,
-    evaluations: <TeamEvaluations profile={profile} />,
+    evaluations: <TeamEvaluations profile={profile} openPromotions={linkedPromotions} />,
     imports: <ReportImportCenter profile={profile} />,
     uniforms: <Uniforms profile={profile} />,
     smallwares: <Uniforms profile={profile} category="smallware" />,

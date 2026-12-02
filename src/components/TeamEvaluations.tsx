@@ -3,6 +3,7 @@ import { CalendarCheck, CheckCircle2, ClipboardCheck, Clock3, Plus, Printer, Sav
 import { supabase } from "../lib/supabase";
 import { EVALUATION_LIVE_DATE, evaluationWindow, isLiveEvaluation } from "../lib/evaluationSchedule";
 import type { Profile } from "../types";
+import LeadershipPromotions from "./LeadershipPromotions";
 import "./team-evaluations-fix.css";
 
 type Store = { id: string; name: string; store_number: string | null };
@@ -47,8 +48,10 @@ function blankEvaluation(profile: Profile, candidate: DueCandidate, positions: P
   };
 }
 
-export default function TeamEvaluations({ profile }: { profile: Profile }) {
-  const [stores, setStores] = useState<Store[]>([]), [storeId, setStoreId] = useState("");
+export default function TeamEvaluations({ profile, openPromotions = false }: { profile: Profile; openPromotions?: boolean }) {
+  const leadership = profile.role === "admin" || profile.role === "supervisor";
+  const [stores, setStores] = useState<Store[]>([]), [storeId, setStoreId] = useState(openPromotions && leadership ? "all" : "");
+  const showPromotions = leadership && storeId === "all";
   const [members, setMembers] = useState<Member[]>([]), [details, setDetails] = useState<Details[]>([]), [positions, setPositions] = useState<Position[]>([]), [evaluations, setEvaluations] = useState<Evaluation[]>([]);
   const [selected, setSelected] = useState<Evaluation | null>(null), [loading, setLoading] = useState(true), [saving, setSaving] = useState(false), [message, setMessage] = useState("");
   const today = useMemo(() => iso(new Date()), []);
@@ -65,10 +68,11 @@ export default function TeamEvaluations({ profile }: { profile: Profile }) {
     ]);
     const error = storeResult.error || memberResult.error || detailResult.error || positionResult.error || evaluationResult.error;
     if (error) setMessage(error.message);
-    setStores((storeResult.data ?? []) as Store[]); setMembers((memberResult.data ?? []) as Member[]); setDetails((detailResult.data ?? []) as Details[]); setPositions((positionResult.data ?? []) as Position[]); setEvaluations((evaluationResult.data ?? []) as Evaluation[]);
-    setStoreId((current) => current || storeResult.data?.find((store) => store.id === profile.storeId)?.id || storeResult.data?.[0]?.id || "");
+    const storeRows = (storeResult.data ?? []).filter(store => ![store.name, store.store_number].some(value => /^all\s*stores$/i.test((value ?? "").trim()))) as Store[];
+    setStores(storeRows); setMembers((memberResult.data ?? []) as Member[]); setDetails((detailResult.data ?? []) as Details[]); setPositions((positionResult.data ?? []) as Position[]); setEvaluations((evaluationResult.data ?? []) as Evaluation[]);
+    setStoreId((current) => current || storeRows.find(store => store.id === profile.storeId)?.id || (leadership ? "all" : storeRows[0]?.id ?? ""));
     setLoading(false);
-  }, [profile.storeId]);
+  }, [leadership, profile.storeId]);
   useEffect(() => { void load(); }, [load]);
 
   const dueCandidates = useMemo(() => members.flatMap((member): DueCandidate[] => {
@@ -142,9 +146,9 @@ export default function TeamEvaluations({ profile }: { profile: Profile }) {
   };
 
   return <div className="page evaluations-page">
-    <div className="page-heading evaluations-heading"><div><p className="eyebrow">Employee growth and accountability</p><h1>Team Evaluations</h1><p>Reviews become available 14 days before the qualifying date and are due within 7 days afterward. Managers are emailed when a review opens and every morning after it becomes past due. Automated tracking begins {formatDate(EVALUATION_LIVE_DATE)}.</p></div><label>Store<select value={storeId} onChange={(event) => setStoreId(event.target.value)}>{stores.map((store) => <option key={store.id} value={store.id}>{storeLabel(store)}</option>)}</select></label></div>
+    <div className="page-heading evaluations-heading"><div><p className="eyebrow">Employee growth and accountability</p><h1>Team Evaluations</h1><p>{showPromotions ? "Record leadership promotions and track when follow-up reviews are due." : `Employee reviews open 14 days before the qualifying date and are due within 7 days afterward. Automated tracking begins ${formatDate(EVALUATION_LIVE_DATE)}.`}</p></div><label>Store<select value={storeId} onChange={(event) => setStoreId(event.target.value)}>{leadership && <option value="all">All Stores</option>}{stores.map((store) => <option key={store.id} value={store.id}>{storeLabel(store)}</option>)}</select></label></div>
     {message && <p className="inline-message">{message}</p>}
-    {loading ? <section className="panel activity-empty">Loading evaluation calendar…</section> : <>
+    {loading ? <section className="panel activity-empty">Loading evaluation calendar…</section> : showPromotions ? <LeadershipPromotions profile={profile} stores={stores} members={members}/> : <>
       <section className="evaluation-summary-grid"><article className="panel"><Clock3/><span><strong>{overdueCount}</strong> past due</span></article><article className="panel"><CalendarCheck/><span><strong>{filteredDue.filter((item) => item.dueDate.slice(0,7) === today.slice(0,7)).length}</strong> qualifying this month</span></article><article className="panel"><ClipboardCheck/><span><strong>{filteredEvaluations.filter((item) => item.status === "draft").length}</strong> drafts</span></article><article className="panel"><CheckCircle2/><span><strong>{filteredEvaluations.filter((item) => item.status === "completed").length}</strong> completed</span></article><article className="panel missing-dates"><CalendarCheck/><span><strong>{filteredMembers.filter((member) => !details.find((item) => item.member_id === member.id)?.hire_date).length}</strong> hire dates to add later</span></article></section>
       <div className="evaluation-layout"><section className="panel evaluation-due-panel"><div className="table-toolbar"><div><p className="eyebrow">Automatic due list</p><h2>Available employee reviews</h2><p>Reviews appear 14 days early and become past due after the 7-day completion window.</p></div></div>{filteredDue.length === 0 ? <div className="activity-empty">No evaluations are currently available for this store.</div> : filteredDue.map((candidate) => { const timing=evaluationWindow(candidate.dueDate,today); return <div className={`evaluation-due-row ${timing.status === "past_due" ? "overdue" : timing.status}`} key={`${candidate.member.id}-${candidate.dueDate}`}><div><strong>{candidate.member.display_name}</strong><small>{typeLabels[candidate.type]} · qualifying {formatDate(candidate.dueDate)} · due by {formatDate(timing.deadlineDate)}</small></div><button className="button secondary" onClick={() => beginEvaluation(candidate)}><Plus size={15}/>Start</button></div>; })}</section>
       <section className="panel evaluation-history-panel"><div className="table-toolbar"><div><p className="eyebrow">Permanent history</p><h2>Draft and completed evaluations</h2></div></div>{filteredEvaluations.length === 0 ? <div className="activity-empty">No evaluations have been started for this store.</div> : <div className="responsive-table"><table><thead><tr><th>Employee</th><th>Type</th><th>Qualifying date</th><th>Status</th><th>Score</th><th>Evaluator</th></tr></thead><tbody>{filteredEvaluations.map((evaluation) => { const isPastDue=evaluation.status === "draft" && evaluationWindow(evaluation.due_date,today).status === "past_due"; return <tr key={evaluation.id} onClick={() => openExisting(evaluation)}><td><strong>{filteredMembers.find((item) => item.id === evaluation.member_id)?.display_name ?? "Employee"}</strong></td><td>{typeLabels[evaluation.evaluation_type]}</td><td>{formatDate(evaluation.due_date)}</td><td><span className={`status-pill ${isPastDue ? "overdue" : evaluation.status}`}>{isPastDue ? "past due" : evaluation.status}</span></td><td>{evaluation.total_score ?? "—"}</td><td>{evaluation.evaluator_name}</td></tr>; })}</tbody></table></div>}</section></div>
