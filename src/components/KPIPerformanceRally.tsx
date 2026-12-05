@@ -3,7 +3,8 @@ import { CalendarDays, ChevronRight, Pause, Play, RotateCcw, Trophy, Users } fro
 import type { Profile } from '../types';
 import { metricValue, rankingMetrics, type RankingKey } from '../../supabase/functions/kpi-dashboard/analytics';
 import { kpiDisplay } from './KPITrends';
-import { kpiPeriod } from '../lib/kpiPeriods';
+import { findFiscalPeriod, fiscalPeriodFrames } from '../../supabase/functions/kpi-dashboard/period-calendar';
+import { FiscalCalendarStatus, useFiscalCalendar } from '../lib/fiscalCalendar';
 
 type HistoryRow = { store_id: string; week_end: string; metrics: Record<string, unknown> };
 type RallyStore = { id: string; name: string; store_number: string | null };
@@ -15,17 +16,13 @@ type Score = { id: string; name: string; score: number; change: number; opportun
 
 const scoreMetrics: RankingKey[] = ['pcya', 'labor', 'splh', 'food', 'load', 'adt'];
 const colors = ['#1379d6', '#e43836', '#16a36d', '#8a51d1', '#e69b17', '#008c95', '#d34883', '#5261c9', '#607e18', '#8a5a42', '#266c73', '#76589a'];
-const cadenceWeeks: Record<Exclude<Cadence, 'custom'>, number> = { week: 1, biweek: 2, period: 4, quarter: 13, half: 26, year: 52 };
-const cadenceLabels: Record<Cadence, string> = { week: 'Weekly', biweek: 'Every 2 weeks', period: '4-week period', quarter: 'Quarter', half: 'Half year', year: 'Year', custom: 'Custom range' };
+const cadenceWeeks: Record<Exclude<Cadence, 'custom' | 'period'>, number> = { week: 1, biweek: 2, quarter: 13, half: 26, year: 52 };
+const cadenceLabels: Record<Cadence, string> = { week: 'Weekly', biweek: 'Every 2 weeks', period: 'Fiscal period', quarter: 'Quarter', half: 'Half year', year: 'Year', custom: 'Custom range' };
 
 const iso = (date: Date) => date.toISOString().slice(0, 10);
 const addDays = (value: string, days: number) => { const date = new Date(`${value}T12:00:00`); date.setDate(date.getDate() + days); return iso(date); };
 const shortDate = (value: string) => new Date(`${value}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-
-function periodLabel(end: string) {
-  return kpiPeriod(end).label.replace(' · ', ' ');
-}
 
 function storeLabel(store: RallyStore) { return store.store_number ? `${store.name} · ${store.store_number}` : store.name; }
 
@@ -37,6 +34,7 @@ export default function KPIPerformanceRally({ profile, history, stores, groups, 
   assignedStores: string[];
   onOpenPlans?: () => void;
 }) {
+  const { periods, loading, error } = useFiscalCalendar();
   const leadership = ['admin', 'supervisor'].includes(profile.role);
   const accessibleStores = useMemo(() => leadership ? stores : stores.filter(store => assignedStores.includes(store.id) || assignedStores.includes(store.store_number ?? '')), [assignedStores, leadership, stores]);
   const [scope, setScope] = useState<Scope>(leadership ? 'region' : 'store');
@@ -63,6 +61,7 @@ export default function KPIPerformanceRally({ profile, history, stores, groups, 
 
   const frames = useMemo(() => {
     if (!allWeeks.length) return [] as { start: string; end: string; weeks: string[] }[];
+    if (cadence === 'period') return fiscalPeriodFrames(periods, allWeeks);
     if (cadence === 'custom') {
       const weeks = allWeeks.filter(week => (!customStart || week >= customStart) && (!customEnd || week <= customEnd));
       return weeks.map(week => ({ start: week, end: week, weeks: [week] }));
@@ -74,7 +73,7 @@ export default function KPIPerformanceRally({ profile, history, stores, groups, 
       if (slice.length) result.unshift({ start: slice[0], end: slice.at(-1)!, weeks: slice });
     }
     return result;
-  }, [allWeeks, cadence, customEnd, customStart]);
+  }, [allWeeks, cadence, customEnd, customStart, periods]);
 
   useEffect(() => { setFrameIndex(Math.max(0, frames.length - 1)); setPlaying(false); }, [cadence, customEnd, customStart, frames.length]);
   useEffect(() => {
@@ -180,6 +179,7 @@ export default function KPIPerformanceRally({ profile, history, stores, groups, 
   const selectedScore = scores.find(item => item.id === selectedScoreId && item.metrics);
   const scopeLabel = scope === 'regions' ? 'Regional comparison' : scope === 'company' ? 'Whole company' : scope === 'custom' ? 'Selected stores' : scope === 'store' ? 'My store' : validGroups.find(group => group.id === groupId)?.name ?? 'Region';
 
+  if (loading || error) return <FiscalCalendarStatus />;
   return <section className="panel kpi-rally">
     <header className="kpi-rally-header"><div><p className="eyebrow">Performance Rally</p><h2>See movement. Focus the work. Raise the field.</h2><p>A fair, goal-oriented race using PCYA, labor, SPLH, food variance, load, and ADT. Raw sales dollars never affect position.</p></div><Trophy size={42}/></header>
     <div className="kpi-rally-controls">
@@ -196,7 +196,7 @@ export default function KPIPerformanceRally({ profile, history, stores, groups, 
     </div>
     {leadership && scope === 'custom' && <details className="kpi-rally-store-picker" open><summary><Users size={17}/> Choose stores across any region</summary><div>{accessibleStores.map(store => <label key={store.id}><input type="checkbox" checked={selectedIds.includes(store.id)} onChange={event => setSelectedIds(current => event.target.checked ? [...new Set([...current, store.id])] : current.filter(id => id !== store.id))}/>{storeLabel(store)}</label>)}</div></details>}
     {!frame || !trackVisible ? <div className="empty-card"><h3>Not enough comparable KPI history yet</h3><p>A store enters the rally automatically after at least four of the six performance measures are available.</p></div> : <>
-      <div className="kpi-rally-summary"><div><span>Viewing</span><strong>{scopeLabel}</strong></div><div><span>Results window</span><strong>{frame.start === frame.end ? shortDate(frame.end) : `${shortDate(frame.start)}–${shortDate(frame.end)}`}</strong></div><div><span>Business period</span><strong>{periodLabel(frame.end)}</strong></div><div><span>Priority focus</span><strong>{focus?.name}</strong></div></div>
+      <div className="kpi-rally-summary"><div><span>Viewing</span><strong>{scopeLabel}</strong></div><div><span>Results window</span><strong>{frame.start === frame.end ? shortDate(frame.end) : `${shortDate(frame.start)}–${shortDate(frame.end)}`}</strong></div><div><span>Business period</span><strong>{findFiscalPeriod(periods,frame.end)?.label ?? "—"}</strong></div><div><span>Priority focus</span><strong>{focus?.name}</strong></div></div>
       <div className="kpi-rally-playback"><button className="button secondary" onClick={() => { setPlaying(false); setFrameIndex(0); }} title="Return to the first available result"><RotateCcw size={16}/></button><button className="button primary" onClick={() => setPlaying(value => !value)}>{playing ? <Pause size={17}/> : <Play size={17}/>} {playing ? 'Pause' : 'Play history'}</button><input aria-label="Performance rally history" type="range" min="0" max={Math.max(0, frames.length - 1)} value={frameIndex} onChange={event => { setPlaying(false); setFrameIndex(Number(event.target.value)); }}/><b>{frameIndex + 1} / {frames.length}</b><label className="kpi-rally-zoom">View size<input aria-label="Rally view size" type="range" min="65" max="100" step="5" value={zoom} onChange={event => setZoom(Number(event.target.value))}/><span>{zoom}%</span></label></div>
       <div ref={trackRef} className={`kpi-rally-track${lockedOrder ? ' locked' : ''}`} aria-label={`${scopeLabel} performance standings`} style={{'--rally-zoom':zoom/100} as CSSProperties}>
         {[75, 50, 25].map(mark => <span key={mark} className="kpi-rally-gridline" style={{left:`${mark}%`}}>{mark}</span>)}

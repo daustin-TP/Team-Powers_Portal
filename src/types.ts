@@ -30,6 +30,7 @@ export type PortalSection =
   | "approvals"
   | "reconciliation"
   | "catalog"
+  | "company-settings"
   | "team";
 
 export type CatalogCategory = "uniform" | "smallware";

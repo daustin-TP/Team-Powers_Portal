@@ -23,7 +23,7 @@
 .period-goal-editor[open] > summary,.period-field-action[open] > summary { margin-bottom: 10px; }
 .period-detail-grid,.period-goal-fields,.period-week-values,.period-callouts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); gap: 10px; }
 .period-detail-grid b { display: block; }
-.period-week-values { grid-template-columns: repeat(4,minmax(0,1fr)); border-top: 1px solid #d3e0ea; padding-top: 8px; }
+.period-week-values { grid-template-columns: repeat(auto-fit,minmax(85px,1fr)); border-top: 1px solid #d3e0ea; padding-top: 8px; }
 .kpi-period .period-flag { color: #835108; }
 .period-form { display: grid; align-items: start; gap: 9px; }
 .period-form label { display: grid; gap: 4px; }

@@ -2,8 +2,10 @@ import { Fragment, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Profile } from '../types';
-import { addDays, planningWeek } from '../../supabase/functions/kpi-dashboard/goals';
-import { cost, currentKpiPeriod, formatPeriodValue as format, kickoffComparison, kpiPeriod, miss, periodMetrics, periodProgress, periodPrompts, periodStatus, service, tolerance, valueOf } from '../lib/kpiPeriods';
+import { addDays } from '../../supabase/functions/kpi-dashboard/goals';
+import { companyToday, findFiscalPeriod, type FiscalPeriod } from '../../supabase/functions/kpi-dashboard/period-calendar';
+import { FiscalCalendarStatus, useFiscalCalendar } from '../lib/fiscalCalendar';
+import { cost, formatPeriodValue as format, kickoffComparison, miss, periodMetrics, periodProgress, periodPrompts, periodStatus, service, tolerance, valueOf } from '../lib/kpiPeriods';
 import type { PeriodAction, PeriodGoal, PeriodGroup, PeriodKey, PeriodMetric, PeriodStore, Values, WeeklyRow } from '../lib/kpiPeriods';
 import './kpi-period.css';
 
@@ -18,10 +20,13 @@ const shortDate = (value:string) => new Date(value+'T12:00:00Z').toLocaleDateStr
 const storeName = (store:PeriodStore) => store.store_number ? `${store.name} · ${store.store_number}` : store.name;
 const metricByKey = (key:PeriodKey) => periodMetrics.find(metric => metric.key === key)!;
 
-function usePeriodData(start:string, ids:string, supervisor?:string, carryOpen = false) {
+function usePeriodData(period:FiscalPeriod, prior:FiscalPeriod | undefined, ids:string, supervisor?:string, carryOpen = false) {
+  const {start,end} = period;
+  const priorStart = prior?.start ?? '';
+  const priorEnd = prior?.end ?? addDays(start,-1);
   const [state,setState] = useState({data:emptyData,loading:true,error:''});
   const [revision,refresh] = useState(0);
-  const key = start+'|'+ids+'|'+(supervisor ?? '');
+  const key = [start,end,priorStart,ids,supervisor].join('|');
   const [loadedKey,setLoadedKey] = useState('');
   useEffect(() => {
     let active = true;
@@ -32,10 +37,7 @@ function usePeriodData(start:string, ids:string, supervisor?:string, carryOpen =
       return;
     }
     const storeIds = ids.split(',');
-    const end = kpiPeriod(start).end;
-    const priorEnd = addDays(start,-1);
-    const priorStart = addDays(start,-28);
-    const periods = supervisor ? [start,priorStart] : [start];
+    const periods = supervisor && priorStart ? [start,priorStart] : [start];
     setState({data:emptyData,loading:true,error:''});
     const actionQuery = supervisor ? client.from('kpi_period_actions')
       .select('id,period_start,store_id,supervisor_id,metric,note,outcome,schedule_id,version,baseline,goal,result_through')
@@ -66,11 +68,11 @@ function usePeriodData(start:string, ids:string, supervisor?:string, carryOpen =
       setLoadedKey(key);
     }).catch((error:Error) => { if (active) { setState({data:emptyData,loading:false,error:error.message}); setLoadedKey(key); } });
     return () => { active = false; };
-  },[carryOpen,ids,key,revision,start,supervisor]);
+  },[carryOpen,end,ids,key,priorEnd,priorStart,revision,start,supervisor]);
   return {...(key === loadedKey ? state : {data:emptyData,loading:true,error:''}),reload:() => refresh(value => value+1)};
 }
 
-function scorecard(data:PeriodData, stores:PeriodStore[], period:ReturnType<typeof kpiPeriod>, view:string, allowKickoff = false) {
+function scorecard(data:PeriodData, stores:PeriodStore[], period:FiscalPeriod, view:string, allowKickoff = false, priorWeeks = 4) {
   const latest = data.weekly.reduce((through,row) => row.week_end > through ? row.week_end : through,'');
   const through = view === 'latest' || view === 'official' ? latest : view;
   const kickoff = allowKickoff && view !== 'official' && !data.official.length &&
@@ -87,12 +89,12 @@ function scorecard(data:PeriodData, stores:PeriodStore[], period:ReturnType<type
     const priorWeek = kickoff ? data.prior.weekly.find(row => row.store_id === store.id)?.metrics : undefined;
     const metrics = periodMetrics.map(metric => {
       const currentGoal = commitment?.confirmed_at ? commitment.goals[metric.key] : null;
-      const baseline = kickoff ? kickoffComparison(metric,priorOfficial,priorWeek,currentGoal,priorGoal?.[metric.key]) : null;
+      const baseline = kickoff ? kickoffComparison(metric,priorOfficial,priorWeek,currentGoal,priorGoal?.[metric.key],priorWeeks) : null;
       const target = baseline ? baseline.target : currentGoal;
       const suggestion = data.suggestions.find(row => row.store_id === store.id && row.metric === metric.key);
       const suggested = commitment?.suggested ? commitment.suggested[metric.key] : suggestion?.suggested;
       const progress = baseline ? {actual:baseline.actual,needed:null,complete:baseline.actual !== null} :
-        periodProgress(metric,officialView && !official ? [] : weekly,official,target,elapsed);
+        periodProgress(metric,officialView && !official ? [] : weekly,official,target,elapsed,period.weeks.length);
       const last = weekly.find(row => row.week_end === through);
       const prior = weekly.find(row => row.week_end === addDays(through || period.weeks[0],-7));
       const latestActual = last ? valueOf(metric,last.metrics) : null;
@@ -120,7 +122,8 @@ function AreaSummary({rows,kickoff = false}: {rows: ScoreRow[];kickoff?:boolean}
 }
 
 function KickoffNote({start}: {start:string}) {
-  return <p><strong>Kickoff baseline · {kpiPeriod(addDays(start,-1)).label}</strong><small>Uses the prior closeout or final-week result. Prior goals are used until new commitments are confirmed.</small></p>;
+  const {periods} = useFiscalCalendar();
+  return <p><strong>Kickoff baseline · {findFiscalPeriod(periods,addDays(start,-1))?.label}</strong><small>Uses the prior closeout or final-week result. Prior goals are used until new commitments are confirmed.</small></p>;
 }
 
 function Opportunities({rows,onAssign}: {rows:ScoreRow[]; onAssign?:(row:ScoreRow,key:PeriodKey)=>void}) {
@@ -137,14 +140,14 @@ function Opportunities({rows,onAssign}: {rows:ScoreRow[]; onAssign?:(row:ScoreRo
 }
 
 const blank = (goals:Values) => Object.fromEntries(periodMetrics.map(metric => [metric.key,goals[metric.key]?.toString() ?? '']));
-function GoalEditor({row,start,role,onSave}: {row:ScoreRow;start:string;role:Profile['role'];onSave:()=>void}) {
+function GoalEditor({row,start,end,role,onSave}: {row:ScoreRow;start:string;end:string;role:Profile['role'];onSave:()=>void}) {
   const previous = row.commitment;
   const [draft,setDraft] = useState(() => blank(previous?.goals ?? Object.fromEntries(row.metrics.map(item => [item.metric.key,item.suggested]))));
   const [reason,setReason] = useState('');
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
   const leader = role === 'admin' || role === 'supervisor';
-  const canEdit = !row.official && kpiPeriod(start).end >= planningWeek() && (leader || !previous?.confirmed_at);
+  const canEdit = !row.official && end >= companyToday() && (leader || !previous?.confirmed_at);
   const submit = async (event:FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!supabase || busy || !canEdit) return;
@@ -172,7 +175,7 @@ function GoalEditor({row,start,role,onSave}: {row:ScoreRow;start:string;role:Pro
   </details>;
 }
 
-function MetricDetail({row,index,period}: {row:ScoreRow;index:number;period:ReturnType<typeof kpiPeriod>}) {
+function MetricDetail({row,index,period}: {row:ScoreRow;index:number;period:FiscalPeriod}) {
   const item = row.metrics[index];
   const {metric,status,actual,target,suggested,suggestion,needed} = item;
   const original = row.commitment?.original_goals?.[metric.key];
@@ -188,24 +191,36 @@ function MetricDetail({row,index,period}: {row:ScoreRow;index:number;period:Retu
   </section>;
 }
 
-export default function KPIPeriodCommitments({profile,stores,groups,assignedStores}: {profile:Profile;stores:PeriodStore[];groups:PeriodGroup[];assignedStores:string[]}) {
-  const [start,setStart] = useState(() => currentKpiPeriod().start);
+type CommitmentProps = {profile:Profile;stores:PeriodStore[];groups:PeriodGroup[];assignedStores:string[]};
+
+export default function KPIPeriodCommitments(props: CommitmentProps) {
+  const {periods} = useFiscalCalendar();
+  const current = findFiscalPeriod(periods,companyToday());
+  if (!current) return <FiscalCalendarStatus />;
+  return <PeriodCommitments {...props} periods={periods} current={current} />;
+}
+
+function PeriodCommitments({profile,stores,groups,assignedStores,periods,current}: CommitmentProps & {periods:readonly FiscalPeriod[];current:FiscalPeriod}) {
+  const [selectedStart,setStart] = useState(current.start);
   const [view,setView] = useState('latest');
   const [groupId,setGroup] = useState('');
   const [selection,setSelection] = useState({id:'',index:0});
   const [assignment,setAssignment] = useState<{store:string;metric:PeriodKey;note:string}|null>(null);
   const [notice,setNotice] = useState('');
   const [assigning,setAssigning] = useState(false);
-  const period = kpiPeriod(start);
+  const period = periods.find(item => item.start === selectedStart) ?? current;
+  const start = period.start;
+  const periodIndex = periods.indexOf(period);
+  const prior = periods[periodIndex - 1];
   const selectedWeek = period.weeks.indexOf(view) + 1;
   const canSendNotes = profile.role === 'admin';
   const area = profile.role === 'supervisor' ? groups.find(group => group.id === profile.id) : groups.find(group => group.id === groupId);
   const scoped = stores.filter(store => profile.role === 'admin' ? !area || area.store_ids?.includes(store.id) : assignedStores.some(id => id === store.id || id === store.store_number));
-  const state = usePeriodData(start,scoped.map(store => store.id).join(','),area?.id);
+  const state = usePeriodData(period,prior,scoped.map(store => store.id).join(','),area?.id);
   const {rows} = scorecard(state.data,scoped,period,view);
-  const focus = area ? scorecard(state.data,scoped,period,view,true) : null;
+  const focus = area ? scorecard(state.data,scoped,period,view,true,prior?.weeks.length) : null;
   const selected = rows.find(row => row.store.id === selection.id) ?? rows[0];
-  const changePeriod = (days:number) => { setStart(addDays(start,days));setView('latest');setAssignment(null);setNotice(''); };
+  const changePeriod = (direction:number) => { setStart(periods[periodIndex + direction].start);setView('latest');setAssignment(null);setNotice(''); };
   const sendAction = async (event:FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!supabase || !area || !focus || !assignment || !assignment.note.trim() || assigning) return;
@@ -217,8 +232,8 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
     else {setAssignment(null);setNotice('Note sent to Area Focus.');state.reload();window.dispatchEvent(new Event('dashos:kpi-followup-changed'));}
   };
   return <section className="panel kpi-period">
-    <div className="period-heading"><div><h2>Period Commitments</h2><p>{period.label} · {shortDate(start)}–{shortDate(period.end)}</p></div>
-      <div className="period-controls"><button className="button secondary" onClick={() => changePeriod(-28)} aria-label="Previous period">‹</button><button className="button secondary" onClick={() => changePeriod(28)} aria-label="Next period">›</button>
+    <div className="period-heading"><div><h2>Period Commitments</h2><p>{period.label} · {shortDate(start)}–{shortDate(period.end)} · {period.weeks.length} weeks</p></div>
+      <div className="period-controls"><button className="button secondary" disabled={!prior} onClick={() => changePeriod(-1)} aria-label="Previous period">‹</button><button className="button secondary" disabled={periodIndex >= periods.length - 1} onClick={() => changePeriod(1)} aria-label="Next period">›</button>
       {profile.role === 'admin' && groups.length > 0 && <label>Area<select value={groupId} onChange={e => {setGroup(e.target.value);setAssignment(null);setNotice('');}}><option value="">Whole company</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
       <label>Results through<select value={view} onChange={e => {setView(e.target.value);setAssignment(null);}}><option value="latest">Latest available</option>{period.weeks.map((week,index) => <option key={week} value={week}>Week {index+1} · {shortDate(week)}</option>)}{state.data.official.length > 0 && <option value="official">Official period report</option>}</select></label>
       {(canSendNotes || area) && <a className="button secondary" href="#kpi-period-area-focus">Area Focus ↓</a>}</div>
@@ -249,7 +264,7 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
           })}</tr>
           {expanded && <tr><td colSpan={periodMetrics.length+1}><div className="period-inline-details" id={detailId}>
             <MetricDetail row={row} index={selection.index} period={period}/>
-            <GoalEditor key={`${start}:${row.commitment?.version ?? 0}`} row={row} role={profile.role} start={start} onSave={() => {setNotice('Period commitments saved.');state.reload();}}/>
+            <GoalEditor key={`${start}:${row.commitment?.version ?? 0}`} row={row} role={profile.role} start={start} end={period.end} onSave={() => {setNotice('Period commitments saved.');state.reload();}}/>
           </div></td></tr>}
         </Fragment>;
       })}</tbody></table></div>
@@ -279,6 +294,7 @@ export default function KPIPeriodCommitments({profile,stores,groups,assignedStor
 }
 
 function ActionFollowup({action,visits,metric,store,latest,reload}: {action:PeriodAction;visits:Visit[];metric:PeriodMetric;store:string;latest:WeeklyRow|undefined;reload:()=>void}) {
+  const {periods} = useFiscalCalendar();
   const completed = Boolean(action.outcome.trim());
   const [taken,setTaken] = useState(completed);
   const [outcome,setOutcome] = useState(action.outcome);
@@ -286,7 +302,7 @@ function ActionFollowup({action,visits,metric,store,latest,reload}: {action:Peri
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
   const visitChanged = visit !== (action.schedule_id ?? '');
-  return <div className="period-field-action"><div><strong>{store} · {metric.label}</strong> · {completed ? 'Action taken' : 'Awaiting action'} · {kpiPeriod(action.period_start).label}</div>
+  return <div className="period-field-action"><div><strong>{store} · {metric.label}</strong> · {completed ? 'Action taken' : 'Awaiting action'} · {findFiscalPeriod(periods,action.period_start)?.label}</div>
     <p>{action.note}</p>
     {latest && <small>At assignment {format(metric,action.baseline)} · Week ending {shortDate(latest.week_end)} {format(metric,valueOf(metric,latest.metrics))}</small>}
     <form className="period-form" onSubmit={async event => {
@@ -309,10 +325,20 @@ function ActionFollowup({action,visits,metric,store,latest,reload}: {action:Peri
   </div>;
 }
 
-export function KPIPeriodAreaFocus({supervisor,weekStart,stores,visits}: {supervisor:string;weekStart:string;stores:PeriodStore[];visits:Visit[]}) {
-  const period = kpiPeriod(weekStart);
-  const state = usePeriodData(period.start,stores.map(store => store.id).join(','),supervisor,period.start === currentKpiPeriod().start);
-  const {rows,kickoff} = scorecard(state.data,stores,period,'latest',true);
+type FocusProps = {supervisor:string;weekStart:string;stores:PeriodStore[];visits:Visit[]};
+
+export function KPIPeriodAreaFocus(props: FocusProps) {
+  const {periods} = useFiscalCalendar();
+  const period = findFiscalPeriod(periods,props.weekStart);
+  if (!period) return <FiscalCalendarStatus />;
+  const prior = periods[periods.indexOf(period) - 1];
+  return <PeriodAreaFocus {...props} period={period} prior={prior} />;
+}
+
+function PeriodAreaFocus({supervisor,stores,visits,period,prior}: FocusProps & {period:FiscalPeriod;prior:FiscalPeriod|undefined}) {
+  const today = companyToday();
+  const state = usePeriodData(period,prior,stores.map(store => store.id).join(','),supervisor,today >= period.start && today <= period.end);
+  const {rows,kickoff} = scorecard(state.data,stores,period,'latest',true,prior?.weeks.length);
   return <article className="panel regional-area-focus kpi-period"><header><div><span>Area focus</span><strong>{period.label} · {shortDate(period.start)}–{shortDate(period.end)}</strong></div></header>
     {state.loading ? <small>Loading period focus…</small> : state.error ? <p role="alert">{state.error}</p> : <>
       {kickoff && <KickoffNote start={period.start}/>}

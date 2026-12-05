@@ -41,6 +41,8 @@ import SupportTickets from "./components/SupportTickets";
 import KPITracker from "./components/KPITracker";
 import LaborManagement from "./components/LaborManagement";
 import ReportImportCenter from "./components/ReportImportCenter";
+import CompanySettings from "./components/CompanySettings";
+import { FiscalCalendarProvider } from "./lib/fiscalCalendar";
 import HumanResources from "./components/HumanResources";
 import PayrollCenter from "./components/PayrollCenter";
 import OperationsCalendar from "./components/OperationsCalendar";
@@ -83,6 +85,7 @@ const navigation: {
     roles: ["accounting", "admin"],
   },
   { id: "catalog", label: "Catalog Management", icon: Settings, roles: ["admin"] },
+  { id: "company-settings", label: "Company Settings", icon: Settings, roles: ["admin"] },
 ];
 
 const externalSites = [
@@ -391,9 +394,11 @@ export default function App() {
     reconciliation: <Reconciliation />,
     team: <Team currentProfile={profile} />,
     catalog: <CatalogAdmin profile={profile} />,
+    "company-settings": <CompanySettings />,
   }[section];
 
   return (
+    <FiscalCalendarProvider key={profile.id}>
     <div className={`app-shell ${menuOpen ? "nav-expanded" : "nav-collapsed"}`}>
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <div className="sidebar-brand">
@@ -483,5 +488,6 @@ export default function App() {
         {content}
       </main>
     </div>
+    </FiscalCalendarProvider>
   );
 }

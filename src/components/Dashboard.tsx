@@ -46,6 +46,7 @@ const actionCatalog: {
   { title: "Reconciliation", detail: "Review and reconcile company purchasing records.", icon: CreditCard, section: "reconciliation", tone: "silver" },
   { title: "Team Access", detail: "Manage portal users, roles, names, and store assignments.", icon: Users, section: "team", tone: "blue" },
   { title: "Catalog Management", detail: "Maintain approved uniform and smallware catalogs.", icon: Settings, section: "catalog", tone: "silver" },
+  { title: "Company Settings", detail: "Manage the company fiscal calendar.", icon: Settings, section: "company-settings", tone: "silver" },
 ];
 
 function activityStatus(status: string): ActivityItem["status"] {

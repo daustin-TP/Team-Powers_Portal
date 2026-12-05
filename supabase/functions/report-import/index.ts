@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.110.9";
 import { automaticGoals, planningWeek } from '../kpi-dashboard/goals.ts';
-import { kpiPeriod } from '../kpi-dashboard/period-calendar.ts';
+import { validateFiscalReportRange } from '../kpi-dashboard/period-calendar.ts';
 import * as XLSX from "npm:xlsx@0.18.5";
 import JSZip from "npm:jszip@3.10.1";
 
@@ -280,10 +280,13 @@ async function importKpi(client: ReturnType<typeof createClient>, batch: Batch, 
   const fullPeriod = batch.report_family === "kpi_period";
   if (end !== batch.period_end) throw new Error(`The selected date is ${batch.period_end}, but the report ends ${end}.`);
   if (fullPeriod) {
-    const expected = kpiPeriod(end);
-    if (begin !== expected.start || end !== expected.end) throw new Error(`Upload the full ${expected.label} report covering ${expected.start} through ${expected.end}.`);
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Chicago', year:'numeric',month:'2-digit',day:'2-digit' }).format(new Date());
-    if (end >= today) throw new Error("Upload the official report after the period has ended.");
+    const { data: expected, error } = await client.from('company_fiscal_periods')
+      .select('fiscal_year,period_number,period_start,period_end')
+      .lte('period_start',end).gte('period_end',end).maybeSingle();
+    if (error) throw new Error("DASH could not check the company fiscal calendar. Try the upload again.");
+    if (!expected) throw new Error("The report end date falls outside the company fiscal calendar.");
+    const invalid = validateFiscalReportRange(expected, begin, end);
+    if (invalid) throw new Error(invalid);
   } else if (end !== addDays(begin, 6) || new Date(end + 'T12:00:00Z').getUTCDay() !== 0) {
     throw new Error(`The weekly KPI report must cover Monday through Sunday. It shows ${begin} through ${end}.`);
   }

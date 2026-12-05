@@ -1,5 +1,4 @@
 import { numberValue, rankingMetrics } from '../../supabase/functions/kpi-dashboard/analytics';
-export { currentKpiPeriod, kpiPeriod } from '../../supabase/functions/kpi-dashboard/period-calendar';
 
 const bands = { sales:500, labor:0.3, food:0.2, splh:1, load:0.5, adt:0.5, extreme:0.3 };
 const existing = rankingMetrics.filter(metric => metric.key !== 'pcya');
@@ -39,7 +38,7 @@ export function periodStatus(metric:PeriodMetric, result:number|null, goal:numbe
   return distance <= tolerance(metric) + 1e-8 ? {label:'Close', className:'close'} : {label:'Off goal', className:'miss'};
 }
 
-export function periodProgress(metric:PeriodMetric, rows:WeeklyRow[], final:Record<string,unknown>|undefined, goal:number|null|undefined, elapsed:number) {
+export function periodProgress(metric:PeriodMetric, rows:WeeklyRow[], final:Record<string,unknown>|undefined, goal:number|null|undefined, elapsed:number, weeks:number) {
   const observations = rows.flatMap(({metrics}) => {
     const actual = valueOf(metric, metrics);
     if (actual === null) return [];
@@ -55,17 +54,17 @@ export function periodProgress(metric:PeriodMetric, rows:WeeklyRow[], final:Reco
   const denominator = observations.reduce((sum,item) => sum + (usableWeights ? item.weight : 1),0);
   const current = denominator ? numerator/denominator : null;
   const officialResult = final ? valueOf(metric,final) : null;
-  const actual = final ? metric.key === 'sales' && officialResult !== null ? officialResult / 4 : officialResult : current;
+  const actual = final ? metric.key === 'sales' && officialResult !== null ? officialResult / weeks : officialResult : current;
   let needed: number|null = null;
-  if (!final && elapsed > 0 && elapsed < 4 && observations.length === elapsed && actual !== null && goal != null && miss(metric,actual,goal) > 1e-8) {
-    const future = denominator/elapsed * (4-elapsed);
+  if (!final && elapsed > 0 && elapsed < weeks && observations.length === elapsed && actual !== null && goal != null && miss(metric,actual,goal) > 1e-8) {
+    const future = denominator/elapsed * (weeks-elapsed);
     needed = (goal*(denominator+future)-numerator)/future;
   }
   return {actual,needed,complete:Boolean(final) || (elapsed > 0 && observations.length === elapsed)};
 }
 
-export function kickoffComparison(metric:PeriodMetric, closeout:Record<string,unknown>|undefined, finalWeek:Record<string,unknown>|undefined, currentGoal:number|null|undefined, priorGoal:number|null|undefined) {
-  const official = closeout ? periodProgress(metric,[],closeout,null,0).actual : null;
+export function kickoffComparison(metric:PeriodMetric, closeout:Record<string,unknown>|undefined, finalWeek:Record<string,unknown>|undefined, currentGoal:number|null|undefined, priorGoal:number|null|undefined, priorWeeks:number) {
+  const official = closeout ? periodProgress(metric,[],closeout,null,0,priorWeeks).actual : null;
   const weekly = finalWeek ? valueOf(metric,finalWeek) : null;
   return {
     actual: official ?? weekly,
