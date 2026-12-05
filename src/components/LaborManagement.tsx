@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
+import { createSchedulePublisher } from "../lib/schedulePublishing";
 import type { Profile } from "../types";
 import LeaveManagement from "./LeaveManagement";
 
@@ -338,6 +339,15 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
   const [storeId, setStoreId] = useState("");
   const [planId, setPlanId] = useState("");
   const [planStatus, setPlanStatus] = useState("draft");
+  const [loadedWeek, setLoadedWeek] = useState("");
+  const [reloadWeek, setReloadWeek] = useState(0);
+  const [publishingWeek, setPublishingWeek] = useState("");
+  const publishingInFlight = useRef(false);
+  const [publishNotice, setPublishNotice] = useState<{ week: string; text: string; reload?: boolean; retry?: boolean; success?: boolean }>();
+  const [publishSchedule] = useState(createSchedulePublisher);
+  const selectedWeek = `${storeId}/${weekStart}`;
+  const selectedWeekRef = useRef(selectedWeek);
+  selectedWeekRef.current = selectedWeek;
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [inactiveMembers, setInactiveMembers] = useState<TeamMember[]>([]);
   const [statusMember, setStatusMember] = useState<TeamMember | null>(null);
@@ -461,12 +471,13 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
 
   useEffect(() => {
     if (!storeId) return;
+    let cancelled = false;
     const loadWeek = async () => {
-      setLoading(true); setError(""); setMessage("");
+      setLoading(true); setLoadedWeek(""); setError(""); setMessage("");
       if (!isSupabaseConfigured || !supabase) {
         setPlanId("demo-plan"); setPlanStatus("draft"); setMembers(demoMembers); setMemberDetails([]); setMemberPositions([]); setShifts(demoShifts()); setShiftChanges([]); setAvailability(demoAvailability); setAvailabilityForm((current) => ({ ...current, member_id: current.member_id || demoMembers[0].id })); setDemandIntervals([]);
         setProjections(days.map((_, day_of_week) => ({ day_of_week, projected_sales: day_of_week >= 4 ? 5200 : 3600 })));
-        setSettings(defaultSettings); setStoreHours(defaultStoreHours()); setLoading(false); return;
+        setSettings(defaultSettings); setStoreHours(defaultStoreHours()); setLoadedWeek(selectedWeek); setLoading(false); return;
       }
       const [memberResult, detailResult, positionResult, settingResult, hoursResult, planResult, standardResult, rtoResult, eventResult, forecastResult] = await Promise.all([
         supabase.from("labor_team_members").select("id,store_id,display_name,access_email,qualified_roles,primary_position,is_minor,active,employment_status,home_store_id,status_reason,status_effective_date,status_notes,linked_hr_action_id").eq("store_id", storeId).order("display_name"),
@@ -480,6 +491,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
         supabase.from("labor_scheduling_events").select("*").lte("start_date", addIsoDays(weekStart, 90)).gte("end_date", addIsoDays(weekStart, -420)).order("start_date"),
         supabase.from("demand_forecast_runs").select("id,confidence_score,confidence_level,confidence_reasons,weekly_projection,method_version,created_at").eq("store_id", storeId).eq("week_start", weekStart).eq("is_current", true).maybeSingle(),
       ]);
+      if (cancelled) return;
       const firstError = memberResult.error || detailResult.error || positionResult.error || settingResult.error || hoursResult.error || planResult.error || standardResult.error || rtoResult.error || eventResult.error || forecastResult.error;
       if (firstError) { setError(`${firstError.message} Apply the Labor Management migration in Supabase, then refresh.`); setLoading(false); return; }
       const loadedMembers = (memberResult.data ?? []) as TeamMember[];
@@ -499,7 +511,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
       setForecast((forecastResult.data as ForecastRun | null) ?? null);
       setWeeklySalesTarget("");
       setEventForm((current) => current.id ? current : emptyEvent(weekStart, storeId, canCreateCompanyEvent));
-      if (!planResult.data) { setPlanId(""); setPlanStatus("draft"); setShifts([]); setShiftChanges([]); setProjections([]); setDemandIntervals([]); setLoading(false); return; }
+      if (!planResult.data) { setPlanId(""); setPlanStatus("draft"); setShifts([]); setShiftChanges([]); setProjections([]); setDemandIntervals([]); if (!planResult.error) setLoadedWeek(selectedWeek); setLoading(false); return; }
       setPlanId(planResult.data.id); setPlanStatus(planResult.data.status);
       const [shiftResult, changeResult, projectionResult, demandResult] = await Promise.all([
         supabase.from("labor_shifts").select("id,week_plan_id,day_of_week,role,start_time,end_time,assigned_member_id,notes,source").eq("week_plan_id", planResult.data.id),
@@ -507,11 +519,14 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
         supabase.from("labor_daily_projections").select("day_of_week,projected_sales").eq("week_plan_id", planResult.data.id),
         supabase.from("labor_demand_intervals").select("day_of_week,interval_start,projected_sales,projected_oven_items,projected_deliveries,required_managers,required_insiders,required_drivers,oven_outlier_candidate,oven_outlier_status,oven_outlier_original,oven_outlier_baseline,oven_prep_minutes").eq("week_plan_id", planResult.data.id),
       ]);
+      if (cancelled) return;
       if (shiftResult.error || changeResult.error || projectionResult.error || demandResult.error) setError(shiftResult.error?.message || changeResult.error?.message || projectionResult.error?.message || demandResult.error?.message || "Schedule could not be loaded.");
+      if (!shiftResult.error && !projectionResult.error) setLoadedWeek(selectedWeek);
       setShifts((shiftResult.data ?? []) as Shift[]); setShiftChanges((changeResult.data ?? []) as ShiftChange[]); setProjections((projectionResult.data ?? []) as DayProjection[]); setDemandIntervals((demandResult.data ?? []) as DemandInterval[]); setLoading(false);
     };
     void loadWeek();
-  }, [storeId, weekStart, canCreateCompanyEvent]);
+    return () => { cancelled = true; };
+  }, [storeId, weekStart, selectedWeek, canCreateCompanyEvent, reloadWeek]);
 
   useEffect(() => {
     if (!supabase || !storeId || storeId === "demo-5491") { setAutoFillHistoryWeeks(0); return; }
@@ -553,11 +568,6 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     return limited ? `⚠ ${displayTime(limited.start_time)}–${displayTime(limited.end_time)}` : "✓";
   };
   const overlaps = (candidateId: string, shift: Shift) => shifts.some((other) => other.id !== shift.id && other.day_of_week === shift.day_of_week && other.assigned_member_id === candidateId && shift.start_time < other.end_time && other.start_time < shift.end_time);
-  const returnPlanToDraft = async () => {
-    if (planStatus !== "published") return;
-    setPlanStatus("draft");
-    if (supabase && planId && planId !== "demo-plan") await supabase.from("labor_week_plans").update({ status: "draft", published_at: null, updated_at: new Date().toISOString() }).eq("id", planId);
-  };
   const refreshShiftChanges = async () => {
     if (!supabase || !planId || planId === "demo-plan") return;
     const { data } = await supabase.from("labor_shift_changes").select("id,store_id,week_plan_id,shift_id,day_of_week,role,change_type,change_summary,before_state,after_state,changed_by,changed_by_name,created_at").eq("week_plan_id", planId).order("created_at", { ascending: false });
@@ -570,7 +580,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     const needsBreak = Boolean(member?.is_minor && shiftHours(shift) > minorShiftLimit);
     if (supabase && shift.week_plan_id !== "demo-plan") {
       const { error: updateError } = await supabase.from("labor_shifts").update({ assigned_member_id: memberId || null, updated_at: new Date().toISOString() }).eq("id", shift.id);
-      if (updateError) setError(updateError.message); else { await returnPlanToDraft(); setMessage(needsBreak ? `${member?.display_name} assigned. This shift requires a 30-minute break.` : "Assignment saved."); }
+      if (updateError) setError(updateError.message); else { if (shift.assigned_member_id !== (memberId || null)) setPlanStatus("draft"); setMessage(needsBreak ? `${member?.display_name} assigned. This shift requires a 30-minute break.` : "Assignment saved."); }
     } else if (needsBreak) {
       setMessage(`${member?.display_name} assigned. This shift requires a 30-minute break.`);
     }
@@ -627,7 +637,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     const { error: saveError } = await supabase.from("labor_shifts").upsert(rows, { onConflict: "id" });
     if (saveError) { setError(saveError.message); setAutoFillingNames(false); return; }
     setShifts((current) => current.map((shift) => assignmentIds.has(shift.id) ? { ...shift, assigned_member_id: assignmentIds.get(shift.id)! } : shift));
-    await returnPlanToDraft();
+    setPlanStatus("draft");
     const breakCount = assignments.filter(({ shift, memberId }) => members.find((member) => member.id === memberId)?.is_minor && shiftHours(shift) > minorShiftLimit).length;
     setMessage(`Suggested employees added to ${assignments.length} open shift${assignments.length === 1 ? "" : "s"} from ${historicalPlans.length} published weeks. Existing assignments were preserved.${breakCount ? ` ${breakCount} minor shift${breakCount === 1 ? " requires" : "s require"} a 30-minute break.` : ""} Review every suggestion before publishing.`);
     setAutoFillingNames(false);
@@ -891,17 +901,52 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     setShifts((current) => current.map((shift) => ({ ...shift, assigned_member_id: null })));
     if (supabase && planId && planId !== "demo-plan") {
       const { error: updateError } = await supabase.from("labor_shifts").update({ assigned_member_id: null, updated_at: new Date().toISOString() }).eq("week_plan_id", planId);
-      if (updateError) setError(updateError.message); else { await returnPlanToDraft(); setMessage("Schedule assignments cleared."); }
+      if (updateError) setError(updateError.message); else { if (shifts.some((shift) => shift.assigned_member_id)) setPlanStatus("draft"); setMessage("Schedule assignments cleared."); }
     }
   };
   const publish = async () => {
-    if (!planId) { setError("Create or generate this week before publishing."); return; }
+    if (!planId || loadedWeek !== selectedWeek || loading || generatingForecast || autoFillingNames || publishingInFlight.current) return;
     if (!supabase || planId === "demo-plan") { setPlanStatus("published"); setMessage("Demo schedule published."); return; }
-    const snapshot = { store: selectedStore?.name, week_start: weekStart, projections, shifts, shift_changes: shiftChanges, members, scheduling_events: weekEvents, published_by_name: profile.fullName };
-    const { error: publicationError } = await supabase.from("labor_schedule_publications").insert({ week_plan_id: planId, store_id: storeId, week_start: weekStart, published_by: profile.id, snapshot });
-    if (publicationError) { setError(publicationError.message); return; }
-    await supabase.from("labor_week_plans").update({ status: "published", published_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", planId);
-    setPlanStatus("published"); setMessage("Schedule published and saved to history.");
+    const client = supabase;
+    const visible = {
+      shifts: shifts.map(({ id, week_plan_id, day_of_week, role, start_time, end_time, assigned_member_id, notes, source }) => ({
+        id, week_plan_id, day_of_week, role,
+        start_time: start_time.length === 5 ? `${start_time}:00` : start_time,
+        end_time: end_time.length === 5 ? `${end_time}:00` : end_time,
+        assigned_member_id, notes, source,
+      })).sort((left, right) => left.id.localeCompare(right.id)),
+      projections: projections.map(({ day_of_week, projected_sales }) => ({ day_of_week, projected_sales }))
+        .sort((left, right) => left.day_of_week - right.day_of_week),
+    };
+    publishingInFlight.current = true;
+    setPublishingWeek(selectedWeek);
+    setPublishNotice(undefined);
+    try {
+      const outcome = await publishSchedule(`dash-schedule-publish/${profile.id}/${planId}`, JSON.stringify(visible),
+        (requestId, includeSnapshot, signal) => client.rpc("publish_labor_schedule", {
+          p_week_plan_id: planId,
+          p_request_id: requestId,
+          p_snapshot: includeSnapshot ? { ...visible, shift_changes: shiftChanges, members, scheduling_events: weekEvents } : null,
+        }).abortSignal(signal));
+      if (selectedWeekRef.current !== selectedWeek || outcome.kind === "duplicate") return;
+      if (outcome.kind === "published") {
+        const { revision, current, created } = outcome.publication;
+        if (current) setPlanStatus("published");
+        setPublishNotice({ week: selectedWeek, reload: !current, success: current, text: current
+          ? created ? `Schedule published as revision ${revision}.` : `This schedule is already published as revision ${revision}.`
+          : `Revision ${revision} was published successfully. Reload the schedule to review newer changes.` });
+      } else if (outcome.kind === "stale") {
+        setPublishNotice({ week: selectedWeek, reload: true, text: "This schedule changed since you loaded it. Reload the latest schedule and review the changes before publishing." });
+      } else if (outcome.kind === "forbidden" || outcome.kind === "archived") {
+        setPublishNotice({ week: selectedWeek, text: outcome.kind === "archived"
+          ? "This week is archived. Choose an active schedule to publish."
+          : "You need scheduler access for this store to publish. If your session expired, sign in again." });
+      } else {
+        setPublishNotice({ week: selectedWeek, retry: true, text: "DASH couldn’t confirm the publication. Select Retry publish to check the result safely." });
+      }
+    } finally {
+      setPublishingWeek("");
+    }
   };
   const saveSettings = async () => {
     if (!supabase) { setMessage("Demo settings saved locally."); return; }
@@ -921,6 +966,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     const target = weeklySalesTarget.trim() === "" ? null : Number(weeklySalesTarget);
     if (target !== null && (!Number.isFinite(target) || target <= 0)) { setError("Enter a valid weekly sales target or leave it blank for the engine recommendation."); setGeneratingForecast(false); return; }
     const { data, error: invokeError } = await supabase.functions.invoke("forecast-engine", { body: { action: "generate", store_id: storeId, week_start: weekStart, weekly_sales_target: target, reset_to_default: resetToDefault } });
+    if (selectedWeekRef.current !== selectedWeek) { setGeneratingForecast(false); return; }
     if (invokeError || !data?.ok) { setError(data?.error || invokeError?.message || "The forecast could not be generated."); setGeneratingForecast(false); return; }
     const result = data.result as { run: ForecastRun; daily: Array<DayProjection & { forecast_run_id: string }>; intervals: DemandInterval[]; shifts: Shift[]; plan_id: string | null; published_plan_preserved: boolean; edited_plan_preserved: boolean; rebuild_summary?: { preserved_shifts: number; replaced_system_shifts: number; added_system_shifts: number; deletion_protected_groups: number } };
     setForecast(result.run); setProjections(result.daily); setDemandIntervals(result.intervals ?? []); setShifts(result.shifts ?? []); if (result.plan_id) setPlanId(result.plan_id);
@@ -1221,7 +1267,11 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
           {forecast && <section className="forecast-confidence-panel"><div><span className={`forecast-confidence ${forecast.confidence_level}`}>{forecast.confidence_level} confidence · {Number(forecast.confidence_score).toFixed(0)}%</span><strong>${Number(forecast.weekly_projection.projected_sales).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong><small>Expected range ${Number(forecast.weekly_projection.low_sales).toLocaleString(undefined, { maximumFractionDigits: 0 })}–${Number(forecast.weekly_projection.high_sales).toLocaleString(undefined, { maximumFractionDigits: 0 })}</small></div><div className="forecast-volume-grid"><span><strong>{Math.round(forecast.weekly_projection.projected_orders).toLocaleString()}</strong> orders</span><span><strong>{Math.round(forecast.weekly_projection.projected_oven_items).toLocaleString()}</strong> oven items</span><span><strong>{Math.round(forecast.weekly_projection.projected_deliveries).toLocaleString()}</strong> deliveries</span></div><details><summary>Why this confidence level?</summary><ul>{forecast.confidence_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></details></section>}
           <section className="labor-summary-grid"><article><span>Projected sales</span><strong>${weeklySales.toLocaleString()}</strong><small>Week of {formatWeek(weekStart)}</small></article><article><span>Scheduled hours</span><strong>{totalHours.toFixed(1)}</strong><small>{shifts.length} required shifts</small></article><article><span>Projected SPLH</span><strong>${weeklySplh.toFixed(2)}</strong><small>Sales ÷ scheduled hours</small></article><article><span>Status</span><strong className="labor-status">{planStatus}</strong><small>{shifts.filter((shift) => !shift.assigned_member_id).length} open shifts</small></article></section>
           {weekEvents.length > 0 && <section className="labor-event-strip"><CalendarDays size={20} /><div><strong>{weekEvents.length === 1 ? "Demand event this week" : `${weekEvents.length} demand events this week`}</strong><div>{weekEvents.map((event) => <button key={event.id} onClick={() => editEvent(event)}><span>{event.scope === "company" ? "Company" : selectedStore?.name}</span>{event.name}</button>)}</div></div></section>}
-          <div className="labor-toolbar"><div className="day-tabs">{days.map((day, index) => <button key={day} className={!showWeekOverview && selectedDay === index ? "active" : ""} onClick={() => { setSelectedDay(index); setShowWeekOverview(false); }}><span>{day.slice(0, 3)} <b>{formatScheduleDate(weekStart, index, true)}</b></span><small>{shifts.filter((shift) => shift.day_of_week === index).length} shifts</small></button>)}<button className={showWeekOverview ? "active week-tab" : "week-tab"} onClick={() => setShowWeekOverview(true)}><span>Week</span><small>{members.filter((member) => !shifts.some((shift) => shift.assigned_member_id === member.id)).length} unscheduled</small></button></div><div className="button-row"><button className="button secondary" onClick={resetAssignments}><RotateCcw size={17} />Reset names</button><button className="button secondary danger" onClick={() => void resetToDefault()} disabled={generatingForecast || !forecast || planStatus === "published"}><RotateCcw size={17} />Reset to default</button><button className="button secondary" onClick={() => setShowPrintPreview(true)} disabled={shifts.length === 0}><Printer size={17} />Print week</button><button className="button primary" onClick={publish}><FileDown size={17} />Publish</button></div></div>
+          <div className="labor-toolbar"><div className="day-tabs">{days.map((day, index) => <button key={day} className={!showWeekOverview && selectedDay === index ? "active" : ""} onClick={() => { setSelectedDay(index); setShowWeekOverview(false); }}><span>{day.slice(0, 3)} <b>{formatScheduleDate(weekStart, index, true)}</b></span><small>{shifts.filter((shift) => shift.day_of_week === index).length} shifts</small></button>)}<button className={showWeekOverview ? "active week-tab" : "week-tab"} onClick={() => setShowWeekOverview(true)}><span>Week</span><small>{members.filter((member) => !shifts.some((shift) => shift.assigned_member_id === member.id)).length} unscheduled</small></button></div><div className="button-row"><button className="button secondary" onClick={resetAssignments}><RotateCcw size={17} />Reset names</button><button className="button secondary danger" onClick={() => void resetToDefault()} disabled={generatingForecast || !forecast || planStatus === "published"}><RotateCcw size={17} />Reset to default</button><button className="button secondary" onClick={() => setShowPrintPreview(true)} disabled={shifts.length === 0}><Printer size={17} />Print week</button><button className="button primary" onClick={() => void publish()} disabled={!planId || loadedWeek !== selectedWeek || loading || generatingForecast || autoFillingNames || !!publishingWeek || Boolean(publishNotice?.week === selectedWeek && publishNotice.reload)}><FileDown size={17} />{publishingWeek === selectedWeek ? "Publishing…" : publishNotice?.week === selectedWeek && publishNotice.retry ? "Retry publish" : "Publish"}</button></div></div>
+          {publishNotice?.week === selectedWeek && <div role="status" className={publishNotice.success ? "inline-message labor-success" : "inline-message labor-error"}>
+            {publishNotice.text}
+            {publishNotice.reload && <button className="button secondary" onClick={() => { setPublishNotice(undefined); setReloadWeek((version) => version + 1); }}>Reload schedule</button>}
+          </div>}
           {showWeekOverview && <section className="panel labor-team-week"><div className="table-toolbar"><div><p className="eyebrow">Week of {formatWeek(weekStart)}</p><h2>Team schedule overview</h2><p>Every active team member is shown, including anyone who has not been scheduled. Workload warnings update as assignments change.</p></div><div className="week-team-summary"><strong>{weeklyMemberRows.filter((row) => row.hours === 0).length}</strong><span>not scheduled</span></div></div><div className="responsive-table week-roster-wrap"><table className="week-roster-table"><thead><tr><th>Team member</th>{days.map((day, index) => <th key={day}>{day.slice(0, 3)}<small>{formatScheduleDate(weekStart, index, true)}</small></th>)}<th>Total</th><th>Flags</th></tr></thead><tbody>{weeklyMemberRows.map(({ member, daily, hours, daysScheduled, flags }) => <tr key={member.id} className={hours === 0 ? "unscheduled" : flags.some((flag) => flag.tone === "danger") ? "has-danger" : ""}><th>{member.display_name}<small>{member.qualified_roles.map((role) => role[0].toUpperCase()).join(" / ")}</small></th>{daily.map((dayShifts, dayIndex) => <td key={dayIndex}>{dayShifts.length ? dayShifts.map((shift) => <span className={`week-shift role-${shift.role}`} key={shift.id}><b>{shift.role[0].toUpperCase()}</b>{formatClockTime(shift.start_time)}–{formatClockTime(shift.end_time)}</span>) : <span className="week-off">Off</span>}</td>)}<td><strong>{hours.toFixed(2)}</strong><small>{daysScheduled} day{daysScheduled === 1 ? "" : "s"}</small></td><td>{flags.length ? <div className="week-flags">{flags.map((flag) => <span className={flag.tone} key={flag.label}>{flag.label}</span>)}</div> : <span className="week-clear">✓ Clear</span>}</td></tr>)}</tbody></table></div></section>}
           {!showWeekOverview && <section className="panel labor-day-panel"><div className="table-toolbar"><div><p className="eyebrow">{days[selectedDay]}, {formatScheduleDate(weekStart, selectedDay)} · Builder</p><h2>Required shifts</h2><p>Managers first, then insiders and drivers. Closing drivers stay at the bottom of the driver section.</p></div><div className="labor-day-metrics"><span>${Number(daySales).toLocaleString()} sales</span><strong>${dayHours ? (Number(daySales) / dayHours).toFixed(2) : "0.00"} SPLH</strong><div className="builder-zoom-controls" aria-label="Daily builder zoom"><span>Table size</span>{([65, 80, 100] as const).map((value) => <button key={value} type="button" className={builderZoom === value ? "active" : ""} onClick={() => setBuilderZoom(value)}>{value}%</button>)}</div></div></div>
             <div className="manual-shift-builder"><div><strong>Add coverage</strong><small>Use 15-minute times. New shifts must follow the store’s minimum and maximum shift rules.</small></div><label>Role<select value={newShift.role} onChange={(event) => setNewShift({ ...newShift, role: event.target.value as LaborRole })}><option value="manager">Manager</option><option value="insider">Insider</option><option value="driver">Driver</option></select></label><label>Starts<input type="time" step="900" value={newShift.start_time} onChange={(event) => setNewShift({ ...newShift, start_time: event.target.value })} /></label><label>Ends<input type="time" step="900" value={newShift.end_time} onChange={(event) => setNewShift({ ...newShift, end_time: event.target.value })} /></label><button className="button secondary" onClick={() => void addManualShift()}><Plus size={17} />Add shift</button></div>
