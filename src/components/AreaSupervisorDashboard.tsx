@@ -64,7 +64,6 @@ const visitRequirements = [
   { key: "closed", label: "Closed visit", target: 1, match: (purpose: string) => purpose === "Closed visit", add: "Closed visit" },
   { key: "rush", label: "Rush observations", target: 2, match: (purpose: string) => purpose === "Rush observation", add: "Rush observation" },
   { key: "game-day", label: "Game Day visits", target: "per-store" as const, match: (purpose: string) => purpose === "Game Day visit", add: "Game Day visit" },
-  { key: "feel-good", label: "Feel-good visit", target: 1, match: (purpose: string) => purpose === "Feel-good visit", add: "Feel-good visit" },
 ];
 const visitOptions = ["General Supervisor Visit", "Game Day visit", "Opening visit", "Closing visit", "Closed visit", "Rush observation", "Feel-good visit", "KPI / goal follow-up", "Operations review", "Schedule review", "Training", "Other"];
 const connectedLogTypes = new Set(visitOptions.filter((option) => option !== "Other" && !isTrainingVisit(option)));

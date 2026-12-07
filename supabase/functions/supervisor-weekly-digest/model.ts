@@ -1,10 +1,13 @@
 type Store = { id: string; name: string; store_number: string | null };
 type Area = { id: string; name: string; stores: Store[] };
-type Visit = { id: string; supervisor_id: string; store_id: string; visit_date: string; type: string; wins: unknown };
-export type DigestPayload = { areas: Area[]; unassigned: Store[]; visits: Visit[]; notes: Record<string, string> };
+type Visit = { id: string; supervisor_id: string; store_id: string; visit_date: string; type: string; wins: unknown; schedule_id?: string | null };
+type PlannedVisit = {
+  id: string; supervisor_id: string; store_id: string; store_name: string; visit_date: string; start_time: string; type: string;
+};
+export type DigestPayload = { areas: Area[]; unassigned: Store[]; visits: Visit[]; planned?: PlannedVisit[]; notes: Record<string, string> };
 
 const requiredStoreVisits = ["General Supervisor Visit", "Game Day visit"];
-const requiredAreaVisits = ["Opening visit", "Closing visit", "Closed visit", "Feel-good visit"];
+const trackedVisitTypes = new Set(["Rush observation", "Opening visit", "Closed visit", "Closing visit"]);
 const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[char]!);
 const nameOf = (store: Store) => [store.name, store.store_number].filter(Boolean).join(" · ");
 const label = (date: Date) => new Intl.DateTimeFormat("en-US", { month:"short", day:"numeric", year:"numeric", timeZone:"UTC" }).format(date);
@@ -12,6 +15,26 @@ const clean = (value: unknown, length = 180) => {
   const simplified = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   return simplified.length > length ? simplified.slice(0, length - 1).trimEnd() + "…" : simplified;
 };
+
+function missingPlannedVisits(planned: PlannedVisit[], submitted: Visit[]) {
+  const unlinked = submitted.filter(visit => !visit.schedule_id);
+  return planned.filter(plan => {
+    const matches = (log: Visit) => log.store_id === plan.store_id && log.type === plan.type;
+    if (submitted.some(log => log.schedule_id === plan.id && matches(log))) return false;
+    const index = unlinked.findIndex(log => log.visit_date === plan.visit_date && matches(log));
+    if (index < 0) return true;
+    unlinked.splice(index, 1);
+    return false;
+  });
+}
+
+function plannedLabel(visit: PlannedVisit) {
+  const [hour, minute] = visit.start_time.split(":").map(Number);
+  const time = `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "a.m." : "p.m."}`;
+  const date = new Date(visit.visit_date + "T12:00:00Z")
+    .toLocaleDateString("en-US", { weekday:"short", month:"short", day:"numeric", timeZone:"UTC" });
+  return `${visit.store_name} · ${visit.type} · ${date}, ${time}`;
+}
 
 export function digestSummary(payload: DigestPayload) {
   const missingStores = new Set(payload.unassigned.map(store => store.id));
@@ -25,18 +48,15 @@ export function digestSummary(payload: DigestPayload) {
       if (missing.length) missingStores.add(store.id);
       return { store, missing, submitted: logs.length };
     });
-    const missing = requiredAreaVisits.filter(type => !visits.some(visit => visit.type === type));
-    const rushDays = visits.filter(visit => visit.type === "Rush observation")
-      .map(visit => new Date(visit.visit_date + "T12:00:00Z").getUTCDay());
-    if (!rushDays.some(day => day >= 1 && day <= 4)) missing.push("Weeknight rush observation (Mon–Thu)");
-    if (!rushDays.some(day => day === 5 || day === 6)) missing.push("Weekend rush observation (Fri/Sat)");
+    const planned = (payload.planned ?? []).filter(visit => visit.supervisor_id === area.id && trackedVisitTypes.has(visit.type));
+    const missing = missingPlannedVisits(planned, visits);
     const totals = new Map<string, number>();
     for (const visit of visits) totals.set(visit.type, (totals.get(visit.type) ?? 0) + 1);
     const highlights = visits.flatMap(visit => {
       const win = Array.isArray(visit.wins) ? visit.wins.map(value => clean(value)).find(Boolean) : "";
       return win ? [{ id: visit.id, text: win, store: area.stores.find(store => store.id === visit.store_id)?.name }] : [];
     }).slice(0, 3);
-    return { area, stores, missing, highlights, totals: [...totals], notes: clean(payload.notes[area.id], 280), submitted: visits.length };
+    return { area, stores, missing, planned: planned.length, highlights, totals: [...totals], notes: clean(payload.notes[area.id], 280), submitted: visits.length };
   });
   return { areas, total: payload.visits.length, storeCount: allStores.size, missingCount: missingStores.size };
 }
@@ -49,15 +69,19 @@ export function digestEmail(week: string, payload: DigestPayload, portal: string
   const summary = digestSummary(payload);
   const subject = `DASH · Area Supervisor weekly recap · ${range}`;
   const attention = `${summary.missingCount} of ${summary.storeCount} stores missing required submissions`;
+  const missingPlanned = summary.areas.reduce((total, area) => total + area.missing.length, 0);
+  const plannedCount = summary.areas.reduce((total, area) => total + area.planned, 0);
+  const planAttention = `${missingPlanned} of ${plannedCount} planned rush, opening, closed, or closing visits missing a submitted log`;
   const headline = `${summary.total} submitted visit logs · ${summary.storeCount - summary.missingCount}/${summary.storeCount} stores met their per-store visit requirements`;
   const unassigned = payload.unassigned.map(nameOf);
   const status = (missing: string[]) => missing.length ? `Missing: ${missing.join(", ")}` : "Both required visits submitted";
-  const mix = (area: typeof summary.areas[number]) => area.missing.length ? `Still due: ${area.missing.join(", ")}` : "Required area visit mix submitted";
+  const mix = (area: typeof summary.areas[number]) => area.missing.length ? "Planned visits missing a submitted log" :
+    area.planned ? "All tracked planned visits have submitted logs" : "No rush, opening, closed, or closing visits planned";
   const completions = (area: typeof summary.areas[number]) => area.totals.length
     ? area.totals.map(([type, count]) => `${count} × ${type}`).join(" · ") : "No visit logs submitted.";
-  const text = [subject, headline, attention,
+  const text = [subject, headline, attention, planAttention,
     ...(unassigned.length ? [`No Area Supervisor assigned: ${unassigned.join(", ")}`] : []),
-    ...summary.areas.map(area => [area.area.name, mix(area), completions(area),
+    ...summary.areas.map(area => [area.area.name, mix(area), ...area.missing.map(plannedLabel), completions(area),
       ...area.stores.map(item => `${nameOf(item.store)} — ${status(item.missing)}`),
       ...area.highlights.map(item => `${item.store ? item.store + ": " : ""}${item.text}`),
       area.notes ? `Weekly notes: ${area.notes}` : "",
@@ -71,11 +95,12 @@ export function digestEmail(week: string, payload: DigestPayload, portal: string
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:670px;background:#fff;border:1px solid #d3dee9;border-radius:12px">
 <tr><td style="padding:17px 24px;background:#0a1729;color:#edf5ff"><strong style="font-size:26px;font-style:italic"><span style="color:#ff5260">DA</span><span style="color:#52afff">SH</span>os</strong> &nbsp; <b style="font-size:12px">TEAM POWERS OPERATIONS SYSTEM</b></td></tr>
 <tr><td style="padding:20px 24px"><h1 style="font-size:25px;margin:0">Area Supervisor weekly recap</h1><p style="margin:4px 0 16px;color:#536981">${escape(range)}</p>
-<p style="padding:12px;background:#edf5fc"><strong>${escape(headline)}</strong><br><b style="color:${color}">${escape(attention)}</b></p>
+<p style="padding:12px;background:#edf5fc"><strong>${escape(headline)}</strong><br><b style="color:${color}">${escape(attention)}</b><br><b style="color:${missingPlanned ? "#8a251d" : "#176647"}">${escape(planAttention)}</b></p>
 ${unassigned.length ? `<p style="padding:10px;background:#fff0ed;color:#8a251d"><strong>No Area Supervisor assigned</strong><br>${escape(unassigned.join(", "))}</p>` : ""}
 ${summary.areas.map(area => `<section style="margin-top:20px;padding-top:15px;border-top:1px solid #d9e3ee">
 <h2 style="font-size:19px;margin:0 0 5px">${escape(area.area.name)} <span style="color:#536981;font-size:13px">· ${area.submitted} submitted</span></h2>
 <p style="margin:0 0 8px;color:${area.missing.length ? "#8a251d" : "#176647"}"><strong>${escape(mix(area))}</strong></p>
+${area.missing.length ? `<ul style="margin:0 0 10px;padding-left:18px;color:#8a251d">${area.missing.map(visit => `<li>${escape(plannedLabel(visit))}</li>`).join("")}</ul>` : ""}
 <p style="margin:0 0 10px">${escape(completions(area))}</p>
 <table width="100%" cellspacing="0" cellpadding="0" style="font-size:14px">
 ${[...area.stores].sort((a,b) => b.missing.length-a.missing.length).map(item => `<tr><td style="padding:7px;border-top:1px solid #e3eaf2"><strong>${escape(nameOf(item.store))}</strong></td><td style="padding:7px;border-top:1px solid #e3eaf2;color:${item.missing.length ? "#8a251d" : "#176647"}">${escape(status(item.missing))}</td></tr>`).join("")}

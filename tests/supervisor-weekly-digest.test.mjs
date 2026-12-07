@@ -11,7 +11,7 @@ const visit = (type, store_id = "s1", visit_date = "2026-12-07", wins = []) => (
   id:type.replaceAll(" ","-"), supervisor_id:"a", store_id, visit_date, type, wins,
 });
 
-test("required visits are assessed per store and rush observations cover distinct parts of the week", () => {
+test("General Supervisor and Game Day are required for each store", () => {
   const payload = { areas:[area], unassigned:[{id:"s3",name:"Unassigned Store",store_number:null}], notes:{}, visits:[
     visit("General Supervisor Visit"), visit("Game Day visit"),
     visit("General Supervisor Visit","s2"), visit("Rush observation"), visit("Rush observation","s2","2026-12-10"),
@@ -22,10 +22,31 @@ test("required visits are assessed per store and rush observations cover distinc
   assert.equal(result.storeCount,3);
   assert.equal(result.missingCount,2);
   assert.deepEqual(result.areas[0].stores.map(store=>store.missing), [[],["Game Day visit"]]);
-  assert.deepEqual(result.areas[0].missing, ["Weekend rush observation (Fri/Sat)"]);
+  assert.deepEqual(result.areas[0].missing, []);
   payload.visits.push(visit("Rush observation","s2","2026-12-12"),visit("Game Day visit","s2"));
   assert.deepEqual(digestSummary(payload).areas[0].missing, []);
   assert.equal(digestSummary(payload).missingCount,1);
+});
+
+test("the recap flags each planned tracked visit that lacks its own submitted log", () => {
+  const plan = (id, type, store_id = "s1") => ({
+    id, type, store_id, supervisor_id:"a", store_name:"Example North", visit_date:"2026-12-07", start_time:"17:00:00",
+  });
+  const payload = {areas:[area],unassigned:[],notes:{}, visits:[
+    {...visit("Opening visit","s1","2026-12-08"),schedule_id:"open"},
+    visit("Rush observation"),
+    {...visit("Closing visit"),schedule_id:"different-plan"},
+  ], planned:[
+    plan("open","Opening visit"), plan("rush-1","Rush observation"), plan("rush-2","Rush observation"),
+    plan("closed","Closed visit"), plan("closing","Closing visit"), plan("feel-good","Feel-good visit"),
+  ]};
+  const summary = digestSummary(payload).areas[0];
+  assert.equal(summary.planned,5);
+  assert.deepEqual(summary.missing.map(visit=>visit.id),["rush-2","closed","closing"]);
+  const copy = digestEmail("2026-12-07",payload,"https://example.com/");
+  assert.match(copy.html,/3 of 5 planned rush/);
+  assert.match(copy.text,/Example North · Closing visit · Mon, Dec 7, 5:00 p.m./);
+  assert.doesNotMatch(copy.text,/Feel-good visit/);
 });
 
 test("both email formats call out missing visits and escape supervisor-entered text", () => {

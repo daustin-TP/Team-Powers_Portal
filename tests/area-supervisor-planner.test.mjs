@@ -8,9 +8,11 @@ const cutTestMigration = readFileSync(new URL("../supabase/migrations/2026112321
 const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 
 test("the Director checklist is represented in the live weekly workspace", () => {
-  for (const label of ["General Supervisor Visits", "Game Day visits", "Opening visit", "Closing visit", "Closed visit", "Rush observation", "Feel-good visit", "Cut test", "One weeknight rush shift", "Friday or Saturday night rush", "Last week’s deposits checked", "GM schedule submitted", "Schedule published"]) {
+  for (const label of ["General Supervisor Visits", "Game Day visits", "Opening visit", "Closing visit", "Closed visit", "Rush observation", "Cut test", "One weeknight rush shift", "Friday or Saturday night rush", "Last week’s deposits checked", "GM schedule submitted", "Schedule published"]) {
     assert.match(component, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
+  assert.match(component, /visitOptions = \[[^\n]+"Feel-good visit"/);
+  assert.doesNotMatch(component, /label: "Feel-good visit", target:/);
 });
 
 test("Area Supervisors can only read and edit their own weekly plans", () => {
