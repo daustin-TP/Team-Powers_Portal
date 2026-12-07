@@ -4,7 +4,7 @@ type Visit = { id: string; supervisor_id: string; store_id: string; visit_date: 
 type PlannedVisit = {
   id: string; supervisor_id: string; store_id: string; store_name: string; visit_date: string; start_time: string; type: string;
 };
-export type DigestPayload = { areas: Area[]; unassigned: Store[]; visits: Visit[]; planned?: PlannedVisit[]; notes: Record<string, string> };
+export type DigestPayload = { areas: Area[]; visits: Visit[]; planned?: PlannedVisit[]; notes: Record<string, string> };
 
 const requiredStoreVisits = ["General Supervisor Visit", "Game Day visit"];
 const trackedVisitTypes = new Set(["Rush observation", "Opening visit", "Closed visit", "Closing visit"]);
@@ -37,18 +37,19 @@ function plannedLabel(visit: PlannedVisit) {
 }
 
 export function digestSummary(payload: DigestPayload) {
-  const missingStores = new Set(payload.unassigned.map(store => store.id));
-  const allStores = new Set(missingStores);
+  const missingStores = new Set<string>();
+  const allStores = new Set(payload.areas.flatMap(area => area.stores.map(store => store.id)));
+  const submitted = payload.visits.filter(visit => allStores.has(visit.store_id));
   const areas = payload.areas.map(area => {
-    const visits = payload.visits.filter(visit => visit.supervisor_id === area.id);
+    const visits = submitted.filter(visit => visit.supervisor_id === area.id);
     const stores = area.stores.map(store => {
-      allStores.add(store.id);
       const logs = visits.filter(visit => visit.store_id === store.id);
       const missing = requiredStoreVisits.filter(type => !logs.some(visit => visit.type === type));
       if (missing.length) missingStores.add(store.id);
       return { store, missing, submitted: logs.length };
     });
-    const planned = (payload.planned ?? []).filter(visit => visit.supervisor_id === area.id && trackedVisitTypes.has(visit.type));
+    const planned = (payload.planned ?? []).filter(visit =>
+      visit.supervisor_id === area.id && allStores.has(visit.store_id) && trackedVisitTypes.has(visit.type));
     const missing = missingPlannedVisits(planned, visits);
     const totals = new Map<string, number>();
     for (const visit of visits) totals.set(visit.type, (totals.get(visit.type) ?? 0) + 1);
@@ -58,7 +59,7 @@ export function digestSummary(payload: DigestPayload) {
     }).slice(0, 3);
     return { area, stores, missing, planned: planned.length, highlights, totals: [...totals], notes: clean(payload.notes[area.id], 280), submitted: visits.length };
   });
-  return { areas, total: payload.visits.length, storeCount: allStores.size, missingCount: missingStores.size };
+  return { areas, total: submitted.length, storeCount: allStores.size, missingCount: missingStores.size };
 }
 
 export function digestEmail(week: string, payload: DigestPayload, portal: string) {
@@ -73,14 +74,12 @@ export function digestEmail(week: string, payload: DigestPayload, portal: string
   const plannedCount = summary.areas.reduce((total, area) => total + area.planned, 0);
   const planAttention = `${missingPlanned} of ${plannedCount} planned rush, opening, closed, or closing visits missing a submitted log`;
   const headline = `${summary.total} submitted visit logs · ${summary.storeCount - summary.missingCount}/${summary.storeCount} stores met their per-store visit requirements`;
-  const unassigned = payload.unassigned.map(nameOf);
   const status = (missing: string[]) => missing.length ? `Missing: ${missing.join(", ")}` : "Both required visits submitted";
   const mix = (area: typeof summary.areas[number]) => area.missing.length ? "Planned visits missing a submitted log" :
     area.planned ? "All tracked planned visits have submitted logs" : "No rush, opening, closed, or closing visits planned";
   const completions = (area: typeof summary.areas[number]) => area.totals.length
     ? area.totals.map(([type, count]) => `${count} × ${type}`).join(" · ") : "No visit logs submitted.";
   const text = [subject, headline, attention, planAttention,
-    ...(unassigned.length ? [`No Area Supervisor assigned: ${unassigned.join(", ")}`] : []),
     ...summary.areas.map(area => [area.area.name, mix(area), ...area.missing.map(plannedLabel), completions(area),
       ...area.stores.map(item => `${nameOf(item.store)} — ${status(item.missing)}`),
       ...area.highlights.map(item => `${item.store ? item.store + ": " : ""}${item.text}`),
@@ -96,7 +95,6 @@ export function digestEmail(week: string, payload: DigestPayload, portal: string
 <tr><td style="padding:17px 24px;background:#0a1729;color:#edf5ff"><strong style="font-size:26px;font-style:italic"><span style="color:#ff5260">DA</span><span style="color:#52afff">SH</span>os</strong> &nbsp; <b style="font-size:12px">TEAM POWERS OPERATIONS SYSTEM</b></td></tr>
 <tr><td style="padding:20px 24px"><h1 style="font-size:25px;margin:0">Area Supervisor weekly recap</h1><p style="margin:4px 0 16px;color:#536981">${escape(range)}</p>
 <p style="padding:12px;background:#edf5fc"><strong>${escape(headline)}</strong><br><b style="color:${color}">${escape(attention)}</b><br><b style="color:${missingPlanned ? "#8a251d" : "#176647"}">${escape(planAttention)}</b></p>
-${unassigned.length ? `<p style="padding:10px;background:#fff0ed;color:#8a251d"><strong>No Area Supervisor assigned</strong><br>${escape(unassigned.join(", "))}</p>` : ""}
 ${summary.areas.map(area => `<section style="margin-top:20px;padding-top:15px;border-top:1px solid #d9e3ee">
 <h2 style="font-size:19px;margin:0 0 5px">${escape(area.area.name)} <span style="color:#536981;font-size:13px">· ${area.submitted} submitted</span></h2>
 <p style="margin:0 0 8px;color:${area.missing.length ? "#8a251d" : "#176647"}"><strong>${escape(mix(area))}</strong></p>

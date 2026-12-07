@@ -16,16 +16,20 @@ test("General Supervisor and Game Day are required for each store", () => {
     visit("General Supervisor Visit"), visit("Game Day visit"),
     visit("General Supervisor Visit","s2"), visit("Rush observation"), visit("Rush observation","s2","2026-12-10"),
     visit("Opening visit"), visit("Closing visit"), visit("Closed visit"), visit("Feel-good visit"),
+    visit("General Supervisor Visit","s3"),
   ] };
   const result = digestSummary(payload);
   assert.equal(result.total,9);
-  assert.equal(result.storeCount,3);
-  assert.equal(result.missingCount,2);
+  assert.equal(result.storeCount,2);
+  assert.equal(result.missingCount,1);
   assert.deepEqual(result.areas[0].stores.map(store=>store.missing), [[],["Game Day visit"]]);
   assert.deepEqual(result.areas[0].missing, []);
   payload.visits.push(visit("Rush observation","s2","2026-12-12"),visit("Game Day visit","s2"));
   assert.deepEqual(digestSummary(payload).areas[0].missing, []);
-  assert.equal(digestSummary(payload).missingCount,1);
+  assert.equal(digestSummary(payload).missingCount,0);
+  const copy = digestEmail("2026-12-07",payload,"https://example.com/");
+  assert.doesNotMatch(copy.html,/Unassigned Store/);
+  assert.doesNotMatch(copy.text,/Unassigned Store/);
 });
 
 test("the recap flags each planned tracked visit that lacks its own submitted log", () => {
@@ -39,6 +43,7 @@ test("the recap flags each planned tracked visit that lacks its own submitted lo
   ], planned:[
     plan("open","Opening visit"), plan("rush-1","Rush observation"), plan("rush-2","Rush observation"),
     plan("closed","Closed visit"), plan("closing","Closing visit"), plan("feel-good","Feel-good visit"),
+    plan("unassigned","Closing visit","s3"),
   ]};
   const summary = digestSummary(payload).areas[0];
   assert.equal(summary.planned,5);
