@@ -66,3 +66,24 @@ test("both email formats call out missing visits and escape supervisor-entered t
   assert.match(copy.text,/Missing: General Supervisor Visit, Game Day visit/);
   assert.match(copy.text,/Worked on <dispatch> coverage/);
 });
+
+test("the recap includes what leadership assigned and the supervisor’s response", () => {
+  const assignment = {
+    supervisor_id:"a",store_id:"s1",store_name:"Example North",metric:"food",
+    assigned_by:"Example Director",assigned_at:"2026-12-07T16:00:00Z",
+  };
+  const payload = {areas:[area],visits:[],notes:{},followups:[
+    {...assignment,note:"Review prep <labels>.",outcome:"Ran a coaching shift and corrected labels.",responded_at:"2026-12-09T16:00:00Z"},
+    {...assignment,metric:"adt",note:"Check dispatch coverage.",outcome:null,responded_at:null},
+    {...assignment,store_id:"unassigned",note:"Exclude this store.",outcome:null,responded_at:null},
+  ]};
+  const summary = digestSummary(payload).areas[0];
+  assert.deepEqual(summary.followups.map(action=>action.metric),["adt","food"]);
+  const copy = digestEmail("2026-12-07",payload,"https://example.com/");
+  assert.match(copy.text,/1 awaiting action · 1 action taken/);
+  assert.match(copy.text,/Assigned by Example Director · Dec 7/);
+  assert.match(copy.text,/Requested: Review prep <labels>\.\nAction taken · Dec 9\nRan a coaching shift and corrected labels/);
+  assert.match(copy.html,/Review prep &lt;labels&gt;\./);
+  assert.match(copy.html,/Check dispatch coverage\..*Awaiting action/s);
+  assert.doesNotMatch(copy.text,/Exclude this store/);
+});
