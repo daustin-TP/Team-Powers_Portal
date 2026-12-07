@@ -39,8 +39,9 @@ type WeeklyPlan = {
   store_checklist: Record<string, ChecklistRow>;
   notes: string;
   status: "live" | "complete";
-  updated_by: string;
+  updated_by: string | null;
   updated_at: string;
+  auto_completed_at?: string | null;
 };
 type KpiRow = { store_id: string; week_end: string; metrics: Record<string, unknown> };
 type KpiData = { history?: KpiRow[]; results?: KpiRow[] };
@@ -169,11 +170,11 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     const [storeResult, assignmentResult, planResult, visitResult, visitLogResult, cutTestResult, historyResult, kpiResult] = await Promise.all([
       supabase.from("stores").select("id,name,store_number").eq("active", true).order("name"),
       supabase.from("profile_store_assignments").select("store_id").eq("profile_id", supervisorId),
-      supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at").eq("supervisor_id", supervisorId).eq("week_start", weekStart).maybeSingle(),
+      supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at,auto_completed_at").eq("supervisor_id", supervisorId).eq("week_start", weekStart).maybeSingle(),
       supabase.from("supervisor_visit_schedules").select("id,supervisor_id,store_id,visit_date,start_time,end_time,purpose,notes,status,weekly_plan_id,edited_from_original,last_change_reason").eq("supervisor_id", supervisorId).gte("visit_date", weekStart).lte("visit_date", weekEnd).neq("status", "cancelled").order("visit_date").order("start_time"),
       supabase.from("supervisor_visit_logs").select("schedule_id,status,completion_percent").eq("supervisor_id", supervisorId).gte("visit_date", weekStart).lte("visit_date", weekEnd).not("schedule_id", "is", null),
       supabase.from("supervisor_cut_tests").select("id,supervisor_id,store_id,week_start,result,made_by,image_path,additional_image_paths,created_at").eq("supervisor_id", supervisorId).eq("week_start", weekStart).order("created_at", { ascending: false }),
-      supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at").eq("supervisor_id", supervisorId).order("week_start", { ascending: false }).limit(52),
+      supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at,auto_completed_at").eq("supervisor_id", supervisorId).order("week_start", { ascending: false }).limit(52),
       supabase.functions.invoke("kpi-dashboard", { body: { week_end: addIsoDays(weekStart, -1) } }),
     ]);
     const firstError = [storeResult.error, assignmentResult.error, planResult.error, visitResult.error, visitLogResult.error, cutTestResult.error, historyResult.error].find(Boolean);
@@ -226,7 +227,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     const query = plan
       ? supabase.from("supervisor_weekly_plans").update(payload).eq("id", plan.id)
       : supabase.from("supervisor_weekly_plans").insert({ ...payload, created_by: profile.id });
-    const { data, error } = await query.select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at").single();
+    const { data, error } = await query.select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at,auto_completed_at").single();
     setBusy(false);
     if (error) { setMessage(error.message); return null; }
     setPlan(data as WeeklyPlan); setDraft(data as WeeklyPlan); setDirty(false);
@@ -380,7 +381,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     return { trends: trends.sort((a, b) => b.severity - a.severity).slice(0, 5) };
   }, [assignedStoreIds, kpi]);
 
-  const planUpdatedBy = supervisors.find((item) => item.id === plan?.updated_by)?.full_name ?? (plan?.updated_by === profile.id ? profile.fullName : "leadership");
+  const planUpdatedBy = plan?.auto_completed_at && plan.auto_completed_at === plan.updated_at ? "DASH" : supervisors.find((item) => item.id === plan?.updated_by)?.full_name ?? (plan?.updated_by === profile.id ? profile.fullName : "leadership");
   return <div className="page area-supervisor-dashboard">
     <div className="page-heading supervisor-dashboard-heading">
       <div><p className="eyebrow">Director &amp; Area Supervisor workspace</p><h1>Weekly Visit Dashboard</h1><p>Plan the week, adjust it live, and connect store priorities to visits and follow-up.</p></div>
@@ -406,7 +407,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
       </section>
 
       <section className="panel weekly-planner-sheet">
-        <header className="weekly-planner-title"><div><p className="eyebrow">Team Powers weekly checklist</p><h2>{supervisorName} · {dateLabel(weekStart)}–{dateLabel(weekEnd)}</h2></div><span className={`status-pill ${draft.status}`}>{draft.status === "complete" ? "Week complete" : "Live plan"}</span></header>
+        <header className="weekly-planner-title"><div><p className="eyebrow">Team Powers weekly checklist</p><h2>{supervisorName} · {dateLabel(weekStart)}–{dateLabel(weekEnd)}</h2></div><span className={`status-pill ${draft.status}`}>{draft.status === "complete" ? (plan?.auto_completed_at && plan.auto_completed_at === plan.updated_at ? "Week complete · Auto" : "Week complete") : "Live plan"}</span></header>
         <div className="supervisor-timeline-help"><span><b>Drag</b> a required visit into its time.</span><span><b>Move</b> a visit by dragging its card.</span><span><b>Stretch</b> the bottom handle in 30-minute steps.</span><div className="timeline-zoom-controls" aria-label="Weekly schedule size"><b>Schedule size</b>{([65, 80, 100] as const).map((value) => <button type="button" className={timelineZoom === value ? "active" : ""} aria-pressed={timelineZoom === value} title={value === 65 ? "Compact overview" : value === 80 ? "Standard size" : "Large text"} onClick={() => setTimelineZoom(value)} key={value}>{value}%</button>)}</div></div>
         <div className={`supervisor-timeline-scroll timeline-zoom-${timelineZoom}`}><div className="supervisor-timeline-grid">
           <div className="timeline-corner">Time</div>
