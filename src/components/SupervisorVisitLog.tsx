@@ -210,6 +210,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   const [message, setMessage] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | VisitStatus>("all");
   const [storeFilter, setStoreFilter] = useState("all");
+  const [supervisorFilter, setSupervisorFilter] = useState("all");
   const [scheduleId,setScheduleId]=useState<string|null>(null);
   const openedInitial = useRef(false);
   const [preview, setPreview] = useState(false);
@@ -649,7 +650,16 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
     }
   };
 
-  const visibleLogs = logs.filter((log) => (statusFilter === "all" || log.status === statusFilter) && (storeFilter === "all" || log.store_id === storeFilter));
+  const supervisors = new Map<string, string>();
+  if (profile.role === "admin") {
+    for (const log of logs) {
+      if (!supervisors.has(log.supervisor_id)) supervisors.set(log.supervisor_id, log.supervisor_name);
+    }
+  }
+  const supervisorOptions = [...supervisors].sort(([, left], [, right]) => left.localeCompare(right));
+  const visibleLogs = logs.filter((log) => (statusFilter === "all" || log.status === statusFilter)
+    && (storeFilter === "all" || log.store_id === storeFilter)
+    && (supervisorFilter === "all" || log.supervisor_id === supervisorFilter));
   const storeName = (id: string) => { const store = stores.find((item) => item.id === id); return store ? `${store.name}${store.store_number ? ` ${store.store_number}` : ""}` : "Store"; };
   const notesBySection = Object.entries(form.visitNotes).filter(([, value]) => value.trim()).map(([key, value]) => ({
     key, value, label: activeSteps.find(step => step.key === key)?.label
@@ -696,8 +706,17 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
     <div className="hr-security-banner"><ShieldCheck /><div><strong>Private leadership record</strong><span>Area Supervisors see only their own visits. Administrators can review all Area Supervisor submissions.</span></div></div>
     {message && <div className="notice">{message}</div>}
     <section className="panel visit-overview"><article><ClipboardCheck /><div><strong>{logs.filter((log) => log.status === "submitted").length}</strong><span>Submitted visits</span></div></article><article><FilePenLine /><div><strong>{logs.filter((log) => log.status === "draft").length}</strong><span>Drafts in progress</span></div></article><article><AlertTriangle /><div><strong>{logs.reduce((total, log) => total + log.issues_found, 0)}</strong><span>Items flagged</span></div></article><article><Camera /><div><strong>{Object.values(photoCounts).reduce((total, count) => total + count, 0)}</strong><span>Photos attached</span></div></article></section>
-    <section className="panel visit-records-panel"><div className="table-toolbar visit-log-toolbar"><div><h2>Visits by date</h2><p>{profile.role === "admin" ? "All Area Supervisor visit records" : "Your private visit history"}</p></div><div className="hr-filters"><select value={storeFilter} onChange={(event) => setStoreFilter(event.target.value)}><option value="all">All stores</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name} {store.store_number ?? ""}</option>)}</select><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="draft">Drafts</option><option value="submitted">Submitted</option></select></div></div>
-      {loading ? <div className="empty-state">Loading visit records…</div> : visibleLogs.length === 0 ? <div className="empty-state"><ClipboardCheck size={34} /><h3>No visit logs yet</h3><p>Start a visit from a phone or desktop and save it at any point.</p></div> : <div className="visit-record-list">{visibleLogs.map((log) => <button type="button" key={log.id} onClick={() => void openLog(log)}>
+    <section className="panel visit-records-panel"><div className="table-toolbar visit-log-toolbar"><div><h2>Visits by date</h2><p>{profile.role === "admin" ? "All Area Supervisor visit records" : "Your private visit history"}</p></div>
+      <div className="hr-filters">
+        {profile.role === "admin" && <select aria-label="Area Supervisor" value={supervisorFilter} onChange={(event) => setSupervisorFilter(event.target.value)}>
+          <option value="all">All Area Supervisors</option>
+          {supervisorOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>}
+        <select aria-label="Store" value={storeFilter} onChange={(event) => setStoreFilter(event.target.value)}><option value="all">All stores</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name} {store.store_number ?? ""}</option>)}</select>
+        <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="draft">Drafts</option><option value="submitted">Submitted</option></select>
+      </div>
+    </div>
+      {loading ? <div className="empty-state">Loading visit records…</div> : visibleLogs.length === 0 ? <div className="empty-state"><ClipboardCheck size={34} /><h3>{logs.length ? "No visits match these filters" : "No visit logs yet"}</h3><p>{logs.length ? "Try changing the filters." : "Start a visit from a phone or desktop and save it at any point."}</p></div> : <div className="visit-record-list">{visibleLogs.map((log) => <button type="button" key={log.id} onClick={() => void openLog(log)}>
         <div className="visit-record-date"><strong>{new Date(`${log.visit_date}T12:00:00`).toLocaleDateString("en-US", { day: "numeric" })}</strong><span>{new Date(`${log.visit_date}T12:00:00`).toLocaleDateString("en-US", { month: "short", year: "numeric" })}</span></div>
         <div className="visit-record-main"><div><strong>{storeName(log.store_id)}</strong><span>{log.form_data.visitType ?? "General Supervisor Visit"} · {formatTime(log.visit_time)} · Manager: {log.manager_name || "Not entered"}</span></div>{profile.role === "admin" && <small>Visited by {log.supervisor_name}</small>}</div>
         <div className="visit-record-facts"><span><b>{log.completion_percent}%</b> complete</span><span><b>{log.issues_found}</b> flagged</span><span><b>{photoCounts[log.id] ?? 0}</b> photos</span></div>
