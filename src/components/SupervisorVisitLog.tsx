@@ -20,6 +20,8 @@ import { supabase } from "../lib/supabase";
 import { preparePhoto, uploadErrorMessage } from "../lib/photoUpload";
 import PhotoPickers from "./PhotoPickers";
 import type { Profile } from "../types";
+import { addDays } from "../../supabase/functions/kpi-dashboard/goals";
+import { companyToday } from "../../supabase/functions/kpi-dashboard/period-calendar";
 import { templateCompletion, templateForVisit, visitTemplates, VisitTemplateSectionForm, type TemplateData, type TemplateField } from "./VisitTemplateForm";
 import { checkGroups, productItems, steps, visitPaperSections, type Step } from "../../supabase/functions/_shared/visitPaperSections";
 export { visitPaperSections } from "../../supabase/functions/_shared/visitPaperSections";
@@ -164,6 +166,10 @@ const formStats = (form: VisitForm, storeId: string) => {
 };
 
 const formatDate = (value: string) => new Date(`${value}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+function visitWeekStart(date: string) {
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return addDays(date, -((day + 6) % 7));
+}
 const formatTime = (value: string | null) => value ? new Date(`2000-01-01T${value}`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "Time not entered";
 const scheduledTemplateData = (visitType: string, startTime: string, endTime: string): TemplateData => {
   const start = startTime.slice(0, 5); const end = endTime.slice(0, 5);
@@ -211,6 +217,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   const [statusFilter, setStatusFilter] = useState<"all" | VisitStatus>("all");
   const [storeFilter, setStoreFilter] = useState("all");
   const [supervisorFilter, setSupervisorFilter] = useState("all");
+  const [weekFilter, setWeekFilter] = useState("all");
   const [scheduleId,setScheduleId]=useState<string|null>(null);
   const openedInitial = useRef(false);
   const [preview, setPreview] = useState(false);
@@ -657,9 +664,14 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
     }
   }
   const supervisorOptions = [...supervisors].sort(([, left], [, right]) => left.localeCompare(right));
+  const thisWeek = visitWeekStart(companyToday());
+  const lastWeek = addDays(thisWeek, -7);
+  const visitWeeks = [...new Set([thisWeek, lastWeek, ...logs.map(log => visitWeekStart(log.visit_date))])].sort().reverse();
+  const selectedWeekEnd = weekFilter === "all" ? "" : addDays(weekFilter, 6);
   const visibleLogs = logs.filter((log) => (statusFilter === "all" || log.status === statusFilter)
     && (storeFilter === "all" || log.store_id === storeFilter)
-    && (supervisorFilter === "all" || log.supervisor_id === supervisorFilter));
+    && (supervisorFilter === "all" || log.supervisor_id === supervisorFilter)
+    && (weekFilter === "all" || (log.visit_date >= weekFilter && log.visit_date <= selectedWeekEnd)));
   const storeName = (id: string) => { const store = stores.find((item) => item.id === id); return store ? `${store.name}${store.store_number ? ` ${store.store_number}` : ""}` : "Store"; };
   const notesBySection = Object.entries(form.visitNotes).filter(([, value]) => value.trim()).map(([key, value]) => ({
     key, value, label: activeSteps.find(step => step.key === key)?.label
@@ -712,6 +724,10 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
           <option value="all">All Area Supervisors</option>
           {supervisorOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>}
+        <select aria-label="Visit week" value={weekFilter} onChange={(event) => setWeekFilter(event.target.value)}>
+          <option value="all">All weeks</option>
+          {visitWeeks.map(week => <option key={week} value={week}>{week === thisWeek ? "This week" : week === lastWeek ? "Last week" : `Week of ${formatDate(week)}`}</option>)}
+        </select>
         <select aria-label="Store" value={storeFilter} onChange={(event) => setStoreFilter(event.target.value)}><option value="all">All stores</option>{stores.map((store) => <option key={store.id} value={store.id}>{store.name} {store.store_number ?? ""}</option>)}</select>
         <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="draft">Drafts</option><option value="submitted">Submitted</option></select>
       </div>
