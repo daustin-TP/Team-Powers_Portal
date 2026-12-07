@@ -6,6 +6,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as model from "../supabase/functions/supervisor-visit-email/model.ts";
 const { visitDocument, visitEmail } = model;
+import { initialVisitTemplateData, templateForVisit } from "../supabase/functions/_shared/visitTemplates.ts";
 
 const visit = {
   id: "60069645-76cd-4aa4-8e0a-05cdf1792045", store_id: "store", supervisor_name: "Sample Supervisor",
@@ -19,6 +20,25 @@ const visit = {
     followUps: [{ item: "Update board", owner: "Manager", dueDate: "2026-12-02", completed: false }, { completed: false }],
   },
 };
+
+test("the closed-store checklist is separate from closing and preserves earlier closed visits", () => {
+  const form = initialVisitTemplateData("Closed visit");
+  const closed = templateForVisit("Closed visit");
+  assert.equal(closed.title, "Closed Store Visit");
+  assert.equal(templateForVisit("Closing visit").title, "Closing Visit Evaluation");
+  assert.deepEqual(closed.sections.find(section => section.key === "closed_security").fields[0].options, ["Before open", "After close"]);
+  assert.equal(closed.sections.find(section => section.key === "closed_variances").fields.length, 20);
+  assert.equal(closed.sections.find(section => section.key === "closed_inventory").fields.length, 12);
+  const fresh = visitDocument({ ...visit, form_data: { visitType: "Closed visit", templateData: {
+    ...form, closed_timing: "Before open", closed_inventory_1_difference: "2", closed_condition: "Acceptable",
+  } } }, "Example store");
+  assert.equal(fresh.title, "Closed Store Visit");
+  assert.equal(fresh.managerLabel, "Previous closing manager");
+  assert.ok(fresh.sections.some(section => section.fields.some(field => field.label.includes("Difference") && field.value === "2")));
+  const earlier = visitDocument({ ...visit, form_data: { ...visit.form_data, visitType: "Closed visit" } }, "Example store");
+  assert.equal(earlier.title, "Closed visit");
+  assert.ok(earlier.sections.some(section => section.fields.some(field => field.value === "Reviewed as a team.")));
+});
 
 test("store manager gets the attached-report copy without any DASH visit link", () => {
   const copy = visitEmail(visit, "Smithville 5491", "https://dash.example/", true, 2);

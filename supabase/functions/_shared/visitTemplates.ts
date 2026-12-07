@@ -1,13 +1,25 @@
 export type TemplateData = Record<string, string>;
 type FieldType = "text" | "textarea" | "time" | "date" | "choice" | "rating";
-export type TemplateField = { key: string; label: string; type?: FieldType; options?: string[]; placeholder?: string; helper?: string };
-export type VisitTemplateSection = { key: string; label: string; intro?: string; fields: TemplateField[] };
-export type VisitTemplate = { title: string; subtitle: string; sections: VisitTemplateSection[] };
+export type TemplateField = { key: string; label: string; type?: FieldType; options?: string[]; placeholder?: string; helper?: string; optional?: boolean };
+export type VisitTemplateSection = { key: string; label: string; intro?: string; fields: TemplateField[]; columns?: string[] };
+export type VisitTemplate = { title: string; subtitle: string; sections: VisitTemplateSection[]; managerLabel?: string };
 
 const readiness = ["Meets Standard", "Needs Improvement", "Not Observed"];
 const finalRating = ["Meets Standard", "Needs Improvement", "Unsatisfactory"];
 
 const fields = (prefix: string, labels: string[], options = readiness): TemplateField[] => labels.map((label, index) => ({ key: `${prefix}_${index + 1}`, label, type: "rating", options }));
+const closedRatings = ["Yes", "No", "N/A"];
+const varianceColumns = ["Variance item", "Supervisor count", "Closing count", "Matches?"];
+const inventoryColumns = ["Item", "Supervisor count", "Closing count", "Difference"];
+
+function closedInventoryRows(kind: "variance" | "inventory", rows: number, columns: string[]): TemplateField[] {
+  return Array.from({ length: rows }, (_, index) => columns.map((label, column) => ({
+    key: `closed_${kind}_${index + 1}_${["item", "supervisor", "closing", kind === "variance" ? "matches" : "difference"][column]}`,
+    label: `${kind === "variance" ? "Variance" : "Inventory"} ${index + 1} — ${label}`,
+    optional: kind === "variance",
+    ...(label === "Matches?" ? { type: "choice" as const, options: ["Yes", "No"] } : {}),
+  }))).flat();
+}
 
 export const visitTemplates: Record<string, VisitTemplate> = {
   "Game Day visit": {
@@ -135,15 +147,73 @@ export const visitTemplates: Record<string, VisitTemplate> = {
       ] },
     ],
   },
+  "Closed visit": {
+    title: "Closed Store Visit",
+    subtitle: "Inspect the store after the closing team has left or before the opener arrives.",
+    managerLabel: "Previous closing manager",
+    sections: [
+      { key: "closed_security", label: "Visit timing, security & accountability", fields: [
+        { key: "closed_timing", label: "Visit timing", type: "choice", options: ["Before open", "After close"] },
+        ...fields("closed_security", [
+          "All exterior doors are secured", "Safe is locked and secured", "No money left unsecured",
+          "Deposits are accounted for", "Cash is the correct amount (recount all money from close)",
+        ], closedRatings),
+      ] },
+      { key: "closed_variances", label: "Previous night’s food variances", intro: "Recount items with variances from last night. Record whether the counts match.",
+        columns: varianceColumns, fields: closedInventoryRows("variance", 5, varianceColumns) },
+      { key: "closed_inventory", label: "Random inventory verification", intro: "Select three items from last night. Difference = supervisor count minus closing count.",
+        columns: inventoryColumns, fields: closedInventoryRows("inventory", 3, inventoryColumns) },
+      { key: "closed_food", label: "Food safety", fields: [
+        ...fields("closed_food", [
+          "All product is properly labeled and dated", "All product is covered and stored correctly",
+          "No food left out that requires refrigeration", "Dough is properly stored",
+          "Walk-in temperature is within standard", "Makeline temperature is within standard", "No evidence of pests",
+        ], closedRatings),
+        { key: "closed_walkin_temperature", label: "Walk-in temperature" },
+        { key: "closed_makeline_temperature", label: "Makeline temperature" },
+      ] },
+      { key: "closed_cleanliness", label: "Cleanliness", intro: "Document items marked No with photos. Use N/A for items you cannot verify.",
+        fields: fields("closed_cleanliness", [
+          "Parking lot and sidewalks", "Lobby and customer areas", "Restrooms", "Makeline surfaces",
+          "Makeline floor behind and underneath", "Makeline shelving above", "Makeline cabinets", "Makeline gaskets",
+          "Cut table, including shelving underneath", "Dough station", "Prep area", "Dishwashing area and sinks",
+          "Handwashing sinks cleaned", "Walk-in", "Floors and drains", "Underneath equipment",
+          "Trash cans emptied and cleaned", "Dumpster area clean, with lids and doors closed",
+        ], closedRatings) },
+      { key: "closed_readiness", label: "Opening readiness", fields: fields("closed_readiness", [
+        "Cut table stocked with boxes", "Makeline stocked appropriately for opening", "Coke coolers stocked",
+        "All utensils and dishes set out for day shift", "Aprons washed", "Handwashing sinks stocked",
+        "All boxes topped, including in the walk-in", "Equipment properly shut down where applicable",
+        "No unnecessary tasks left for the opening team",
+      ], closedRatings) },
+      { key: "closed_evaluation", label: "Evaluation & corrective action", fields: [
+        { key: "closed_opener_satisfied", label: "Would you be satisfied walking into this store as the opening manager?", type: "choice", options: ["Yes", "No"] },
+        { key: "closed_condition", label: "Overall condition", type: "choice", options: ["Great", "Acceptable", "Unacceptable"] },
+        { key: "closed_concerns", label: "Areas of concern / photo documentation", type: "textarea", optional: true },
+        { key: "closed_corrective_action", label: "Corrective action required", type: "textarea", optional: true },
+        { key: "closed_followup_date", label: "Follow-up date", type: "date", optional: true },
+      ] },
+    ],
+  },
 };
 
 export const templateForVisit = (visitType: string) => visitTemplates[visitType] ?? null;
+export const initialVisitTemplateData = (visitType: string): TemplateData =>
+  visitType === "Closed visit" ? { closed_checklist_version: "1" } : {};
+
+export function savedVisitTemplateType(visitType: string, templateData: unknown) {
+  if (visitType === "Closed visit" && (!templateData || typeof templateData !== "object" ||
+    !("closed_checklist_version" in templateData))) return "";
+  return visitType;
+}
+
 export const templateCompletion = (template: VisitTemplate | null, data: TemplateData) => {
   if (!template) return { complete: 0, total: 0, issues: 0 };
   const list = template.sections.flatMap((section) => section.fields);
+  const expected = list.filter(field => !field.optional);
   return {
-    complete: list.filter((field) => Boolean(data[field.key]?.trim())).length,
-    total: list.length,
-    issues: list.filter((field) => /needs improvement|unsatisfactory|no$/i.test(data[field.key] ?? "")).length,
+    complete: expected.filter((field) => Boolean(data[field.key]?.trim())).length,
+    total: expected.length,
+    issues: list.filter((field) => /needs improvement|unsatisfactory|unacceptable|no$/i.test(data[field.key] ?? "")).length,
   };
 };

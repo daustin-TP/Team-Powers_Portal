@@ -1,5 +1,5 @@
 import { visitPaperSections } from "../_shared/visitPaperSections.ts";
-import { templateForVisit } from "../_shared/visitTemplates.ts";
+import { savedVisitTemplateType, templateForVisit } from "../_shared/visitTemplates.ts";
 
 export type VisitRecord = {
   id: string;
@@ -37,9 +37,11 @@ const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<",
 export function visitDocument(visit: VisitRecord, store: string) {
   const form = visit.form_data ?? {};
   const type = string(form.visitType) || "General Supervisor Visit";
-  const title = templateForVisit(type)?.title ?? type;
+  const templateType = savedVisitTemplateType(type, form.templateData);
+  const template = templateForVisit(templateType);
+  const title = template?.title ?? type;
   const when = [date(visit.visit_date), visit.visit_time ? time(visit.visit_time) : ""].filter(Boolean).join(" · ");
-  const knownSections = visitPaperSections(type);
+  const knownSections = visitPaperSections(templateType);
   const sections = knownSections.map(section => {
     const fields = section.fields.flatMap((field, index) => {
       if (["store_id", "visitDate", "visitTime", "managerName"].includes(field.key)) return [];
@@ -67,7 +69,8 @@ export function visitDocument(visit: VisitRecord, store: string) {
       !knownSections.some(section => section.key === key) && string(value) ? [{ label: key.replace(/[_-]/g, " "), value: string(value) }] : []);
     if (additional.length) sections.push({ title: "Additional visit notes", fields: additional });
   }
-  return { title, type, store, when, supervisor: visit.supervisor_name, manager: visit.manager_name, complete: visit.completion_percent, sections };
+  return { title, type, store, when, supervisor: visit.supervisor_name, manager: visit.manager_name,
+    managerLabel: template?.managerLabel ?? "Manager on duty", complete: visit.completion_percent, sections };
 }
 
 export function visitEmail(visit: VisitRecord, store: string, portal: string, managerCopy: boolean, photoCount: number) {

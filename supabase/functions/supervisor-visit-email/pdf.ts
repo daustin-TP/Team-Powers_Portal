@@ -43,7 +43,7 @@ export function visitAttachment(visit: VisitRecord, store: string, photos: Visit
   write(doc.title, { size: 20, bold: true });
   write(`${doc.store}  |  ${doc.when}`, { bold: true });
   write(`Area Supervisor: ${doc.supervisor}`);
-  if (doc.manager) write(`Manager on duty: ${doc.manager}`);
+  if (doc.manager) write(`${doc.managerLabel}: ${doc.manager}`);
   write(`Form completion: ${doc.complete}%`, { trailing: 15 });
   for (const section of doc.sections) {
     heading(section.title);

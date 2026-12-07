@@ -114,8 +114,10 @@ const generalPaperFields: Record<string, TemplateField[]> = {
 const generalPaperSections = steps.slice(1, -1).map(step => ({ ...step, fields: generalPaperFields[step.key] }));
 export const visitPaperSections = (visitType: string): PaperSection[] => {
   const template = templateForVisit(visitType);
+  const managerLabel = template?.managerLabel;
   return [
-    paperDetails,
+    managerLabel ? { ...paperDetails, fields: paperDetails.fields.map(field =>
+      field.key === "managerName" ? { ...field, label: managerLabel } : field) } : paperDetails,
     ...(template ? template.sections.map(section => ({
       ...section,
       fields: section.fields.map(field => ({

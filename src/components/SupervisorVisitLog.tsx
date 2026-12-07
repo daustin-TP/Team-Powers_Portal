@@ -23,6 +23,7 @@ import type { Profile } from "../types";
 import { addDays } from "../../supabase/functions/kpi-dashboard/goals";
 import { companyToday } from "../../supabase/functions/kpi-dashboard/period-calendar";
 import { templateCompletion, templateForVisit, visitTemplates, VisitTemplateSectionForm, type TemplateData, type TemplateField } from "./VisitTemplateForm";
+import { initialVisitTemplateData, savedVisitTemplateType } from "../../supabase/functions/_shared/visitTemplates";
 import { checkGroups, productItems, steps, visitPaperSections, type Step } from "../../supabase/functions/_shared/visitPaperSections";
 export { visitPaperSections } from "../../supabase/functions/_shared/visitPaperSections";
 import { mergePaperAnswers, readPaperPages, type PaperAnswer } from "../lib/visitPaperImport";
@@ -123,7 +124,7 @@ const normalizeForm = (value?: Partial<VisitForm> | null): VisitForm => ({
 
 const allChecks = Object.values(checkGroups).flat();
 const formStats = (form: VisitForm, storeId: string) => {
-  const template = templateForVisit(form.visitType);
+  const template = templateForVisit(savedVisitTemplateType(form.visitType, form.templateData));
   if (template) {
     const templateStats = templateCompletion(template, form.templateData);
     const commonComplete = Number(Boolean(storeId)) + Number(Boolean(form.managerName.trim())) + Number(Boolean(form.visitDate));
@@ -176,7 +177,7 @@ const scheduledTemplateData = (visitType: string, startTime: string, endTime: st
   if (visitType === "Rush observation") return { rush_start: start, rush_end: end };
   if (visitType === "Opening visit") return { supervisor_arrival: start };
   if (visitType === "Closing visit") return { closing_arrival: start, closing_departure: end };
-  return {};
+  return initialVisitTemplateData(visitType);
 };
 
 type VisitRecovery = {
@@ -237,8 +238,9 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
 
   const readOnly = preview || selected?.status === "submitted" || Boolean(selected && selected.supervisor_id !== profile.id);
   const canAddPhotos = !readOnly || (!preview && profile.role === "supervisor" && selected?.status === "submitted" && selected.supervisor_id === profile.id);
-  const activeTemplate = useMemo(() => templateForVisit(form.visitType), [form.visitType]);
-  const paperSections = useMemo(() => visitPaperSections(form.visitType), [form.visitType]);
+  const templateType = savedVisitTemplateType(form.visitType, form.templateData);
+  const activeTemplate = useMemo(() => templateForVisit(templateType), [templateType]);
+  const paperSections = useMemo(() => visitPaperSections(templateType), [templateType]);
   const activeSteps = useMemo<Step[]>(() => activeTemplate ? [
     steps[0],
     ...activeTemplate.sections.map((section) => ({ key: section.key, label: section.label, short: section.label })),
@@ -325,7 +327,7 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
     const backup = editable ? readRecovery(key) : null;
     const recovery = backup?.revision === log.updated_at ? backup : null;
     const normalized = normalizeForm(recovery?.form ?? log.form_data);
-    const template = templateForVisit(normalized.visitType);
+    const template = templateForVisit(savedVisitTemplateType(normalized.visitType, normalized.templateData));
     setPhotos([]);
     setSelected(log);
     setPreview(false);
@@ -574,14 +576,14 @@ export default function SupervisorVisitLog({ profile, initialScheduleId, initial
   const renderStep = () => {
     const key = activeStep.key;
     if (key === "details") return <div className="visit-details-grid">
-      <label>Visit form<select value={form.visitType} onChange={(event) => { setPaperReview([]); setForm((current) => ({ ...current, visitType: event.target.value, templateData: {} })); setStepIndex(0); }} disabled={readOnly || readingPaper}>
-        <option>General Supervisor Visit</option><option>Game Day visit</option><option>Opening visit</option><option>Closing visit</option><option>Rush observation</option>
+      <label>Visit form<select value={form.visitType} onChange={(event) => { const visitType = event.target.value; setPaperReview([]); setForm((current) => ({ ...current, visitType, templateData: initialVisitTemplateData(visitType) })); setStepIndex(0); }} disabled={readOnly || readingPaper}>
+        <option>General Supervisor Visit</option><option>Game Day visit</option><option>Opening visit</option><option>Closing visit</option><option>Closed visit</option><option>Rush observation</option>
         {!templateForVisit(form.visitType) && form.visitType !== "General Supervisor Visit" && <option>{form.visitType}</option>}
       </select></label>
       <label>Store<select value={storeId} onChange={(event) => setStoreId(event.target.value)} disabled={readOnly}><option value="">Select store</option>{stores.map((store) => <option value={store.id} key={store.id}>{store.name} {store.store_number ?? ""}</option>)}</select></label>
       <label>Date<input type="date" value={form.visitDate} onChange={(event) => setForm((current) => ({ ...current, visitDate: event.target.value }))} disabled={readOnly} /></label>
       <label>Visit time <span className="optional-label">Optional</span><input type="time" value={form.visitTime} onChange={(event) => setForm((current) => ({ ...current, visitTime: event.target.value }))} disabled={readOnly} /></label>
-      <label>Manager on duty<input value={form.managerName} onChange={(event) => setForm((current) => ({ ...current, managerName: event.target.value }))} placeholder="First and last name" disabled={readOnly} /></label>
+      <label>{activeTemplate?.managerLabel ?? "Manager on duty"}<input value={form.managerName} onChange={(event) => setForm((current) => ({ ...current, managerName: event.target.value }))} placeholder="First and last name" disabled={readOnly} /></label>
       <div className="visit-owner-card"><ShieldCheck /><div><small>Visited by</small><strong>{selected?.supervisor_name ?? (preview ? scheduledOwner : profile.fullName)}</strong></div></div>
     </div>;
     const templateSection = activeTemplate?.sections.find((section) => section.key === key);

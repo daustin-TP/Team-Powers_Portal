@@ -343,6 +343,9 @@ tbody tr:last-child td { border-bottom: 0; }
   font-weight: 750;
 }
 .support-completed-count { color: var(--muted); }
+.visit-template-table table { min-width: 540px; }
+.visit-template-table th { white-space: nowrap; }
+.visit-template-table input, .visit-template-table select { min-width: 5rem; }
 .support-completed-requests > .ticket-grid { padding: 0 1rem 1rem; }
 .kpi-error { background:#fff0ee; border-color:#e6b4ae; color:#8d352d; }
 .kpi-summary-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:.8rem; margin-bottom:1.2rem; }

@@ -4,6 +4,28 @@ import { type TemplateData, type VisitTemplateSection } from "../../supabase/fun
 export { templateCompletion, templateForVisit, visitTemplates, type TemplateData, type TemplateField } from "../../supabase/functions/_shared/visitTemplates";
 
 export function VisitTemplateSectionForm({ section, data, onChange, disabled }: { section: VisitTemplateSection; data: TemplateData; onChange: (key: string, value: string) => void; disabled?: boolean }) {
+  const columns = section.columns;
+  if (columns) {
+    return <section className="visit-template-section">
+      {section.intro && <p className="visit-template-intro">{section.intro}</p>}
+      <div className="responsive-table visit-template-table">
+        <table aria-label={section.label}>
+          <thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+          <tbody>{Array.from({ length: section.fields.length / columns.length }, (_, row) => {
+            const offset = row * columns.length;
+            return <tr key={section.fields[offset].key}>{section.fields.slice(offset, offset + columns.length).map((field, index) => (
+              <td key={field.key}>
+                {field.options ? <select aria-label={field.label} value={data[field.key] ?? ""} onChange={event => onChange(field.key, event.target.value)} disabled={disabled}>
+                  <option value="">—</option>
+                  {field.options.map(option => <option key={option}>{option}</option>)}
+                </select> : <input aria-label={field.label} inputMode={index === 0 ? "text" : "decimal"} value={data[field.key] ?? ""} onChange={event => onChange(field.key, event.target.value)} disabled={disabled}/>}
+              </td>
+            ))}</tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </section>;
+  }
   return <section className="visit-template-section">
     {section.intro && <p className="visit-template-intro">{section.intro}</p>}
     <div className="visit-template-fields">{section.fields.map((field) => <label key={field.key} className={field.type === "textarea" ? "wide" : ""}>
