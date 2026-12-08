@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Camera, Check, FileImage, Upload, X } from "lucide-react";
 import type { Profile } from "../types";
 import { supabase } from "../lib/supabase";
@@ -10,10 +10,14 @@ type BillingScope=""|"selected_stores"|"all_stores"|"hq_admin";
 export default function Receipts({ profile }: { profile: Profile }) {
   const [files, setFiles] = useState<File[]>([]);
   const [submitted, setSubmitted] = useState(false);
+  const confirmation = useRef<HTMLHeadingElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [categories,setCategories]=useState<string[]>(["Food and supplies","Repairs and maintenance","Office","Travel","Other"]);
   const [stores,setStores]=useState<Store[]>([]),[billingScope,setBillingScope]=useState<BillingScope>(""),[billingStoreIds,setBillingStoreIds]=useState<string[]>([]);
+  useEffect(() => {
+    if (submitted) confirmation.current?.focus();
+  }, [submitted]);
   useEffect(()=>{if(!supabase)return;void Promise.all([supabase.from("receipt_categories").select("name").eq("active",true).order("name"),supabase.from("stores").select("id,name,store_number").eq("active",true).order("store_number")]).then(([categoriesResult,storesResult])=>{if(categoriesResult.data?.length)setCategories(categoriesResult.data.map(x=>x.name));setStores((storesResult.data??[]) as Store[]);});},[]);
   const chooseFiles = (input: HTMLInputElement) => {
     const selected = Array.from(input.files ?? []);
@@ -76,8 +80,8 @@ export default function Receipts({ profile }: { profile: Profile }) {
       {submitted ? (
         <section className="success-card">
           <span><Check size={26} /></span>
-          <h2>Receipt submitted</h2>
-          <p>Accounting can now review and reconcile this purchase.</p>
+          <h2 ref={confirmation} tabIndex={-1} aria-describedby="receipt-confirmation">Receipt accepted</h2>
+          <p id="receipt-confirmation">Your receipt is ready for Accounting to review.</p>
           <button className="button secondary" onClick={() => setSubmitted(false)}>Submit another receipt</button>
         </section>
       ) : (
