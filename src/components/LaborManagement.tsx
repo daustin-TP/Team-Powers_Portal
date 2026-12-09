@@ -1,4 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import html2canvas from "html2canvas";
+import { jsPDF } from "jspdf";
 import {
   AlertTriangle,
   CalendarDays,
@@ -27,7 +29,7 @@ const laborRoles = ["manager", "insider", "driver"] as const;
 type LaborRole = (typeof laborRoles)[number];
 type EmploymentStatus = "active" | "on_leave" | "borrowed" | "terminated" | "archived";
 type View = "builder" | "employees" | "leave" | "availability" | "events" | "settings" | "imports";
-type Store = { id: string; name: string };
+type Store = { id: string; name: string; store_number: string | null };
 type TeamMember = {
   id: string;
   store_id: string;
@@ -201,7 +203,12 @@ const defaultStoreHours = (): StoreHour[] => days.map((_, day_of_week) => ({
   close_time: day_of_week === 4 || day_of_week === 5 ? "00:00" : "23:00",
 }));
 const roleOrder: Record<LaborRole, number> = { manager: 0, insider: 1, driver: 2 };
-const demoStore: Store = { id: "demo-5491", name: "5491 · Smithville" };
+const demoStore: Store = { id: "demo-5491", name: "Smithville", store_number: "5491" };
+
+function schedulePdfFilename(store: Store | undefined, weekStart: string) {
+  const name = store?.name.replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim() || "Store";
+  return [name, store?.store_number?.trim(), weekStart].filter(Boolean).join(" - ") + ".pdf";
+}
 const demoMembers: TeamMember[] = [
   { id: "allie", store_id: demoStore.id, display_name: "Allie Neely", qualified_roles: ["manager", "insider"], is_minor: false, active: true, employment_status: "active", home_store_id: null, status_reason: "", status_effective_date: null, status_notes: "", linked_hr_action_id: null },
   { id: "jordan", store_id: demoStore.id, display_name: "Jordan Manager", qualified_roles: ["manager", "insider"], is_minor: false, active: true, employment_status: "active", home_store_id: null, status_reason: "", status_effective_date: null, status_notes: "", linked_hr_action_id: null },
@@ -460,7 +467,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
       if (!isSupabaseConfigured || !supabase) {
         setStores([demoStore]); setStoreId(demoStore.id); setLoading(false); return;
       }
-      const { data, error: storeError } = await supabase.from("stores").select("id,name").eq("active", true).order("name");
+      const { data, error: storeError } = await supabase.from("stores").select("id,name,store_number").eq("active", true).order("name");
       if (storeError) { setError(storeError.message); setLoading(false); return; }
       const rows = (data ?? []) as Store[];
       const locationMatch = rows.find((store) => store.name.toLowerCase().includes(profile.location.toLowerCase()));
@@ -1131,10 +1138,10 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
   });
   const roleDayHours = (role: LaborRole, day: number) => shifts.filter((shift) => shift.role === role && shift.day_of_week === day).reduce((sum, shift) => sum + shiftHours(shift), 0);
   const requiredRoleDayHours = (role: LaborRole, day: number) => demandIntervals.filter((interval) => interval.day_of_week === day).reduce((sum, interval) => sum + Number(interval[`required_${role}s` as "required_managers" | "required_insiders" | "required_drivers"] || 0) * .25, 0);
-  const openLandscapePdf = async () => {
+  const exportLandscapePdf = async (preview: boolean) => {
     const sheet = schedulePrintRef.current;
     if (!sheet || exportingPdf) return;
-    const previewWindow = window.open("", "_blank");
+    const previewWindow = preview ? window.open("", "_blank") : null;
     if (previewWindow) {
       previewWindow.document.title = "Preparing schedule PDF";
       previewWindow.document.body.innerHTML = '<p style="font:600 16px Arial;padding:24px">Preparing your landscape schedule…</p>';
@@ -1142,7 +1149,6 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
     setExportingPdf(true);
     setError("");
     try {
-      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import("html2canvas"), import("jspdf")]);
       const canvas = await html2canvas(sheet, {
         backgroundColor: "#ffffff",
         scale: 2,
@@ -1188,19 +1194,34 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
         sourceY = sourceEnd;
         pageIndex += 1;
       }
-      const filename = `${(selectedStore?.name || "Store").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}-${weekStart}-schedule.pdf`;
-      const url = URL.createObjectURL(pdf.output("blob"));
-      if (previewWindow) {
-        previewWindow.location.href = url;
-        window.setTimeout(() => URL.revokeObjectURL(url), 120000);
+      const filename = schedulePdfFilename(selectedStore, weekStart);
+      pdf.setProperties({ title: filename.slice(0, -4) });
+      if (previewWindow && !previewWindow.closed) {
+        const url = URL.createObjectURL(pdf.output("blob"));
+        const doc = previewWindow.document;
+        doc.title = filename;
+        doc.body.style.cssText = "margin:0;height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);font:16px Arial,sans-serif";
+        const header = doc.createElement("header");
+        header.style.cssText = "padding:12px 16px;background:#0a1729;color:white";
+        const download = doc.createElement("a");
+        download.href = url;
+        download.download = filename;
+        download.textContent = "Download PDF";
+        download.style.cssText = "color:white;font-weight:bold;margin-right:16px";
+        header.append(download, doc.createTextNode(filename));
+        const viewer = doc.createElement("iframe");
+        viewer.title = "Printable schedule PDF";
+        viewer.style.cssText = "width:100%;height:100%;border:0";
+        viewer.src = url;
+        doc.body.replaceChildren(header, viewer);
+        previewWindow.addEventListener("pagehide", () => URL.revokeObjectURL(url), { once: true });
       } else {
         pdf.save(filename);
-        URL.revokeObjectURL(url);
       }
-      setMessage("Landscape schedule PDF created. It is ready to review and print.");
-    } catch (pdfError) {
+      setMessage("Schedule PDF ready.");
+    } catch {
       previewWindow?.close();
-      setError(pdfError instanceof Error ? pdfError.message : "The landscape schedule PDF could not be created.");
+      setError("The schedule PDF could not be created. Refresh DASH and try printing again.");
     } finally {
       setExportingPdf(false);
     }
@@ -1306,7 +1327,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
           </section>
           {showPrintPreview && <div className="modal-backdrop labor-print-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowPrintPreview(false); }}>
             <section className="labor-print-modal" role="dialog" aria-modal="true" aria-labelledby="labor-print-title">
-              <div className="labor-print-actions no-print"><div><p className="eyebrow">Pre-publish review</p><h2 id="labor-print-title">Printable week at a glance</h2><p>Open the prepared landscape PDF, then print it or save it. Page size and orientation are set automatically.</p></div><label className="print-layout-option"><input type="checkbox" checked={consolidatePrint} onChange={(event) => setConsolidatePrint(event.target.checked)} /><span><strong>Consolidate team members</strong><small>Show each person once under their primary position. Auto uses their highest qualified role.</small></span></label><div className="button-row"><button className="button secondary" onClick={() => setShowPrintPreview(false)}><X size={17} />Close</button><button className="button primary" onClick={() => void openLandscapePdf()} disabled={exportingPdf}><Printer size={17} />{exportingPdf ? "Preparing PDF…" : "Open landscape PDF"}</button></div></div>
+              <div className="labor-print-actions no-print"><div><p className="eyebrow">Pre-publish review</p><h2 id="labor-print-title">Printable week at a glance</h2><p>Open the landscape PDF to print it, or download a named copy.</p></div><label className="print-layout-option"><input type="checkbox" checked={consolidatePrint} onChange={(event) => setConsolidatePrint(event.target.checked)} /><span><strong>Consolidate team members</strong><small>Show each person once under their primary position. Auto uses their highest qualified role.</small></span></label><div className="button-row"><button className="button secondary" onClick={() => setShowPrintPreview(false)}><X size={17} />Close</button><button className="button secondary" onClick={() => void exportLandscapePdf(false)} disabled={exportingPdf}><FileDown size={17} />Download PDF</button><button className="button primary" onClick={() => void exportLandscapePdf(true)} disabled={exportingPdf}><Printer size={17} />{exportingPdf ? "Preparing PDF…" : "Open landscape PDF"}</button></div></div>
               <div className="schedule-print-sheet" ref={schedulePrintRef}>
                 <header className="schedule-print-header"><div><p>Team Powers · DASH-OS</p><h1>{selectedStore?.name || "Store"} Weekly Schedule</h1><strong>{formatWeek(weekStart)} – {formatWeek(weekEnd)}</strong></div><div><span className={`print-plan-status ${planStatus}`}>{planStatus === "published" ? "Published" : "Draft · Not published"}</span><small>Prepared by {profile.fullName}</small><small>Printed {new Date().toLocaleString()}</small></div></header>
                 <div className="print-change-legend"><strong>Shift key</strong><span className="system">System generated</span><span className="adjusted">✎ Adjusted</span><span className="added">+ Added</span><span className="open">OPEN = unassigned</span>{consolidatePrint && <><span className="role-key">(m) Manager</span><span className="role-key">(i) Insider</span><span className="role-key">(d) Driver</span></>}</div>
