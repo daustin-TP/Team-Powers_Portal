@@ -19,6 +19,8 @@
 .bonuses-details { margin: 12px 0; }
 .bonuses-details summary { color: #005b89; font-weight: 700; cursor: pointer; }
 .bonus-rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 12px; margin: 14px 0; }
+.bonus-food-settings { margin: 14px 0; padding: 0 12px; border: 1px solid #d7e2ec; border-radius: 8px; }
+.bonus-food-settings legend { padding: 0 6px; font-weight: 700; }
 .bonus-negative { color: #a13426; }
 @media (max-width: 500px) {
   .bonuses-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }

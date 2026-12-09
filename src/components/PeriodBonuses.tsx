@@ -12,6 +12,7 @@ const fields = [
 ] as const;
 type Field = typeof fields[number][0];
 type Metric = Exclude<Field, "awus" | "cash" | "cares">;
+type StoreMetric = Exclude<Metric, "food">;
 type Inputs = Partial<Record<Field, number>>;
 type Threshold = { exceeds: number; meets: number; penalty: number };
 type Goals = Partial<Record<Metric, Threshold>>;
@@ -32,9 +33,12 @@ const ruleFields = {
   load: "Load weight (%)", adt: "eADT weight (%)", extreme: "Extreme weight (%)",
   cares_free: "Customer Cares before penalty", cares_fee: "Penalty per additional Customer Care ($)",
 };
-const metricFields = fields.filter((field): field is Extract<typeof fields[number], readonly [Metric, string]> =>
-  field[0] !== "awus" && field[0] !== "cash" && field[0] !== "cares");
-const meetsGaps: Record<Metric, number> = { food:.5, labor:2, load:1, adt:2, extreme:1 };
+const foodGoalFields = {
+  food_exceeds: "Exceeds (%)", food_meets: "Meets (%)", food_penalty: "Penalty (%)",
+};
+const metricFields = fields.filter((field): field is Extract<typeof fields[number], readonly [StoreMetric, string]> =>
+  field[0] !== "awus" && field[0] !== "cash" && field[0] !== "cares" && field[0] !== "food");
+const meetsGaps: Record<StoreMetric, number> = { labor:2, load:1, adt:2, extreme:1 };
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const shortDate = (date: string) => new Date(date.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const money = (value?: number | null) => value == null ? "—" : dollars.format(value);
@@ -44,7 +48,7 @@ const hasProposal = (store: Store) => Boolean(Object.keys(store.suggestion ?? {}
 const latestWeek = (store: Store) => [...store.weeks].reverse().find(week => Object.keys(week.inputs).length > 0);
 const displayFrame = (store: Store) => store.official || store.finalized_at ? store : latestWeek(store) ?? store;
 const status = (store: Store) => store.finalized_at ? "Finalized for payroll" : hasProposal(store) ? "Goal review pending" :
-  !Object.keys(store.goals).length ? "Awaiting approved goals" : store.official ? "Period report received" : "Tracking weekly";
+  !metricFields.every(([key]) => store.goals[key]) ? "Awaiting approved goals" : store.official ? "Period report received" : "Tracking weekly";
 
 function csvCell(value: string | number) {
   const string = String(value);
@@ -54,9 +58,12 @@ function csvCell(value: string | number) {
 export default function PeriodBonuses({ profile }: { profile: Profile }) {
   const calendar = useFiscalCalendar();
   const today = companyToday();
+  const admin = profile.role === "admin";
   const [chosen, setChosen] = useState("");
   const periods = calendar.periods.filter(period => period.start <= today).slice(-53).reverse();
-  const period = periods.find(item => item.start === chosen) ?? periods[0];
+  const nextPeriod = calendar.periods.find(period => period.start > today);
+  const options = admin && nextPeriod ? [nextPeriod, ...periods] : periods;
+  const period = options.find(item => item.start === chosen) ?? periods[0];
   const [loaded, setLoaded] = useState<{ period: string; value: Data }>();
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
@@ -65,7 +72,6 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
   const pending = useRef(false);
   const [area, setArea] = useState("");
   const [storeId, setStoreId] = useState("");
-  const admin = profile.role === "admin";
   const leadership = profile.role !== "manager";
   const periodStart = period?.start;
   const data = loaded?.period === periodStart ? loaded?.value : undefined;
@@ -134,7 +140,7 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
       <div className="button-row">
         <label>Fiscal period<select value={period.start} disabled={busy} onChange={event => {
           setChosen(event.target.value); setStoreId(""); setError(""); setMessage("");
-        }}>{periods.map(item => <option value={item.start} key={item.start}>{item.label}</option>)}</select></label>
+        }}>{options.map(item => <option value={item.start} key={item.start}>{item.label}</option>)}</select></label>
         {admin && data && <label>Area Supervisor<select value={area} disabled={busy} onChange={event => {
           setArea(event.target.value); setStoreId("");
         }}><option value="">Whole company</option>{data.areas.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
@@ -167,9 +173,11 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
       </table></div>
     </section>}
     {data && store && <StoreBonus key={period.start + store.id} store={store} period={period} data={data} admin={admin} busy={busy} act={act} />}
-    {admin && data?.rules && <RuleEditor key={period.start + JSON.stringify(data.rules)} rules={data.rules} busy={busy} act={act} />}
+    {admin && data?.rules && <RuleEditor key={period.start + JSON.stringify(data.rules)} rules={data.rules}
+      canApprove={Boolean(data.can_approve)} busy={busy} act={act} />}
   </section>;
 }
+
 
 function StoreBonus({ store, period, data, admin, busy, act }: {
   store: Store; period: FiscalPeriod; data: Data; admin: boolean; busy: boolean; act: Action;
@@ -219,12 +227,13 @@ function GoalReview({ store, busy, act, canApprove }: { store: Store; busy: bool
   };
   return <details className="bonuses-details" open={pending || undefined}>
     <summary>{pending ? "Suggested goal changes need review" : "Review or set period goals"}</summary>
+    <p>Food variance uses company-wide thresholds from Admin payout settings.</p>
     <form onSubmit={save}>
       <div className="bonuses-scroll"><table><thead><tr><th>Metric</th><th>Current Exceeds / Meets</th><th>Best four weeks</th><th>Proposed Exceeds</th><th>Proposed Meets</th></tr></thead>
         <tbody>{metricFields.map(([key,label]) => <tr key={key}><th scope="row">{label}</th>
           <td>{score(store.goals[key]?.exceeds)} / {score(store.goals[key]?.meets)}</td>
           <td>{suggestion[key] ? `${shortDate(suggestion[key].start)}–${shortDate(suggestion[key].end)} · ${score(suggestion[key].exceeds)}` : "Insufficient data"}</td>
-          <td><input aria-label={label + " proposed Exceeds"} required readOnly={!canApprove} step=".01" min={key === "food" ? -100 : 0} type="number" value={goals[key]} onChange={event => setGoals({ ...goals,[key]:event.target.value })} /></td>
+          <td><input aria-label={label + " proposed Exceeds"} required readOnly={!canApprove} step=".01" min={0} type="number" value={goals[key]} onChange={event => setGoals({ ...goals,[key]:event.target.value })} /></td>
           <td>{goals[key] === "" ? "—" : score(Number(goals[key])+meetsGaps[key])}</td></tr>)}</tbody>
       </table></div>
       {canApprove && <div className="bonuses-heading">
@@ -302,10 +311,16 @@ function ResultEditor({ frame, goals, editable, busy, fullPeriod, final, officia
   </form>;
 }
 
-function RuleEditor({ rules, busy, act }: { rules: Rules; busy: boolean; act: Action }) {
+function RuleEditor({ rules, busy, act, canApprove }: { rules: Rules; busy: boolean; act: Action; canApprove: boolean }) {
   const [values,setValues] = useState(rules);
   return <details className="panel bonuses-panel bonuses-details"><summary>Admin payout settings</summary>
     <form onSubmit={event => { event.preventDefault(); void act("save_rules",null,{ rules:values,previous:rules }); }}>
+      <fieldset className="bonus-food-settings">
+        <legend>Company-wide food variance goals</legend>
+        <div className="bonus-rule-fields">{Object.entries(foodGoalFields).map(([key,label]) => <label key={key}>{label}
+          <input required readOnly={!canApprove} min="-100" max="100" step=".01" type="number" value={Number.isFinite(values[key]) ? values[key] : ""}
+            onChange={event => setValues({ ...values,[key]:event.target.valueAsNumber })} /></label>)}</div>
+      </fieldset>
       <div className="bonus-rule-fields">{Object.entries(ruleFields).map(([key,label]) => <label key={key}>{label}
         <input required min="0" step={key === "cares_free" ? "1" : ".01"} type="number" value={Number.isFinite(values[key]) ? values[key] : ""}
           onChange={event => setValues({ ...values,[key]:event.target.valueAsNumber })} /></label>)}</div>
