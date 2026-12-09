@@ -1,0 +1,26 @@
+.period-bonuses { display: grid; gap: 18px; }
+.bonuses-header, .bonuses-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; }
+.bonuses-header h1, .bonuses-heading h2 { margin: 0; }
+.bonuses-header p, .bonuses-heading p, .bonus-results > p { margin: 4px 0 0; }
+.period-bonuses label { display: grid; gap: 5px; font-size: .88rem; font-weight: 600; }
+.period-bonuses input, .period-bonuses select { max-width: 100%; }
+.bonuses-panel { padding: clamp(12px, 2vw, 22px); }
+.bonuses-scroll { overflow-x: auto; margin: 12px 0; }
+.period-bonuses table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.period-bonuses th, .period-bonuses td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #d7e2ec; }
+.period-bonuses thead th { background: #10354f; color: #fff; }
+.period-bonuses tbody th { font-weight: 600; }
+.period-bonuses tbody td input { width: 104px; min-width: 85px; }
+.period-bonuses tbody td small { display: block; margin-top: 4px; }
+.bonuses-selected { background: #eaf6fd; }
+.bonuses-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px,1fr)); gap: 10px; margin: 12px 0; }
+.bonuses-summary > div { display: grid; gap: 4px; padding: 12px; background: #edf6fb; color: #113754; border-radius: 8px; border: 1px solid #d1e7f2; }
+.bonuses-summary strong { font-size: 1.2rem; }
+.bonuses-details { margin: 12px 0; }
+.bonuses-details summary { color: #005b89; font-weight: 700; cursor: pointer; }
+.bonus-rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 12px; margin: 14px 0; }
+.bonus-negative { color: #a13426; }
+@media (max-width: 500px) {
+  .bonuses-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .bonuses-summary > :first-child:nth-last-child(3) { grid-column: 1 / -1; }
+}

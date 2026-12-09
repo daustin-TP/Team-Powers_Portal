@@ -22,6 +22,7 @@ import {
   Receipt,
   ShieldAlert,
   ShieldCheck,
+  Target,
   Shirt,
   Users,
   X,
@@ -45,6 +46,7 @@ import CompanySettings from "./components/CompanySettings";
 import { FiscalCalendarProvider } from "./lib/fiscalCalendar";
 import HumanResources from "./components/HumanResources";
 import PayrollCenter from "./components/PayrollCenter";
+import PeriodBonuses from "./components/PeriodBonuses";
 import OperationsCalendar from "./components/OperationsCalendar";
 import SupervisorVisitLog from "./components/SupervisorVisitLog";
 import AreaSupervisorDashboard from "./components/AreaSupervisorDashboard";
@@ -59,6 +61,7 @@ const navigation: {
 }[] = [
   { id: "home", label: "Home", icon: Home },
   { id: "kpi", label: "KPI Dashboard", icon: Gauge },
+  { id: "period-bonuses", label: "Period Bonuses", icon: Target, roles: ["manager", "supervisor", "admin"] },
   { id: "labor", label: "Smart Scheduler", icon: CalendarClock, roles: ["manager", "supervisor", "admin"] },
   { id: "calendar", label: "Team Calendar", icon: CalendarDays },
   { id: "supervisor-dashboard", label: "Area Supervisor Dashboard", icon: ClipboardCheck, roles: ["supervisor", "admin"] },
@@ -93,7 +96,7 @@ const externalSites = [
   { label: "Individual Uniforms", href: "https://uniforms.powerspizza.com", icon: Shirt },
 ];
 
-type RequestBadgeSection = "technology" | "maintenance" | "approvals" | "supervisor-dashboard";
+type RequestBadgeSection = "technology" | "maintenance" | "approvals" | "supervisor-dashboard" | "period-bonuses";
 type RequestBadges = Partial<Record<RequestBadgeSection, number>>;
 
 async function loadProfile(userId: string, email: string): Promise<Profile | null> {
@@ -248,7 +251,7 @@ export default function App() {
       const canRespondMaintenance = profile.role === "admin" || assigned.has("maintenance");
       const canReviewOrders = ["supervisor", "accounting", "admin"].includes(profile.role);
 
-      const [technology, maintenance, approvals, kpiFollowup] = await Promise.all([
+      const [technology, maintenance, approvals, kpiFollowup, bonusGoals] = await Promise.all([
         canRespondTechnology
           ? client.from("support_tickets").select("id", { count: "exact", head: true }).eq("area", "technology").neq("status", "completed")
           : Promise.resolve({ count: null }),
@@ -261,6 +264,9 @@ export default function App() {
         ["admin", "supervisor"].includes(profile.role)
           ? client.from("kpi_period_actions").select("id", { count: "exact", head: true }).eq("outcome", "")
           : Promise.resolve({ count: null }),
+        profile.role === "admin"
+          ? client.rpc("period_bonuses", { p_period: null, p_action: "pending_count" })
+          : Promise.resolve({ data: null }),
       ]);
 
       if (!active) return;
@@ -269,6 +275,7 @@ export default function App() {
         ...(canRespondMaintenance ? { maintenance: maintenance.count ?? 0 } : {}),
         ...(canReviewOrders ? { approvals: approvals.count ?? 0 } : {}),
         ...(["admin", "supervisor"].includes(profile.role) ? { "supervisor-dashboard": kpiFollowup.count ?? 0 } : {}),
+        ...(profile.role === "admin" && typeof bonusGoals.data === "number" ? { "period-bonuses": bonusGoals.data } : {}),
       });
     };
 
@@ -276,6 +283,7 @@ export default function App() {
     void loadRequestBadges();
     window.addEventListener("dashos:requests-changed", refresh);
     window.addEventListener("dashos:kpi-followup-changed", refresh);
+    window.addEventListener("dashos:bonus-goals-changed", refresh);
     window.addEventListener("focus", refresh);
     const timer = window.setInterval(refresh, 60_000);
     const channel = client
@@ -288,6 +296,7 @@ export default function App() {
       active = false;
       window.removeEventListener("dashos:requests-changed", refresh);
       window.removeEventListener("dashos:kpi-followup-changed", refresh);
+      window.removeEventListener("dashos:bonus-goals-changed", refresh);
       window.removeEventListener("focus", refresh);
       window.clearInterval(timer);
       void client.removeChannel(channel);
@@ -377,6 +386,7 @@ export default function App() {
   const content = {
     home: <Dashboard profile={profile} onNavigate={selectSection} availableSections={visibleNavigation.map((item) => item.id)} recentSections={recentSections} />,
     payroll: <PayrollCenter profile={profile} />,
+    "period-bonuses": <PeriodBonuses key={profile.id} profile={profile} />,
     kpi: <KPITracker profile={profile} />,
     labor: <LaborManagement profile={profile} />,
     calendar: <OperationsCalendar profile={profile} onOpenVisitLog={(scheduleId)=>{window.sessionStorage.setItem('dashos:visit-schedule',scheduleId);window.sessionStorage.setItem('dashos:supervisor-workspace-view','visits');selectSection('supervisor-dashboard');}} />,
