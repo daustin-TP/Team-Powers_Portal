@@ -199,7 +199,13 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
 
 const payoutRoles = [["gm","GM"],["am","AM"],["supervisor","Area Supervisor"]] as const;
 type PayoutRole = typeof payoutRoles[number][0];
-type PayrollStatus = { due: string; sent: { store_id: string; due: string; status: string; count: number }[] };
+type SupervisorRecipient =
+  | { id: string; name: string; source: "assigned" | "fallback" }
+  | { source: "missing" | "multiple"; id?: never; name?: never };
+type PayrollStatus = {
+  due: string; sent: { store_id: string; due: string; status: string; count: number }[];
+  supervisor_recipients: Record<string,SupervisorRecipient>;
+};
 
 function PayrollHandoff({ period, finalized, closed, awaitingCount }: {
   period: FiscalPeriod; finalized: Store[]; closed: boolean; awaitingCount: number;
@@ -226,7 +232,8 @@ function PayrollHandoff({ period, finalized, closed, awaitingCount }: {
   const change = (id: string, role: PayoutRole, value: string | null) =>
     setPayees(current => ({ ...current,[id]:{ ...current[id],[role]:value } }));
   const complete = ready.every(item => payoutRoles.every(([role]) =>
-    (item.estimate[role] ?? 0) <= 0 || payees[item.id]?.[role] === null || Boolean(payees[item.id]?.[role]?.trim())));
+    (item.estimate[role] ?? 0) <= 0 || (role === "supervisor" ? Boolean(state?.supervisor_recipients[item.id]?.id)
+      : payees[item.id]?.[role] === null || Boolean(payees[item.id]?.[role]?.trim()))));
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase || !state || !closed || !ready.length || !complete || pending.current) return;
@@ -234,7 +241,9 @@ function PayrollHandoff({ period, finalized, closed, awaitingCount }: {
     pending.current = true; setBusy(true); setError(""); setNotice("");
     const { data,error } = await supabase.rpc("period_bonus_payroll",{
       p_period:period.start,p_due:state.due,
-      p_recipients:Object.fromEntries(ready.map(item => [item.id,payees[item.id] ?? {}])),
+      p_recipients:Object.fromEntries(ready.map(item => [item.id,{
+        ...payees[item.id],supervisor:state.supervisor_recipients[item.id]?.id,
+      }])),
     });
     if (error) {
       setError(error.message);
@@ -258,19 +267,23 @@ function PayrollHandoff({ period, finalized, closed, awaitingCount }: {
     })}</ul>}
     {awaitingCount > 0 && <p>{awaitingCount} stores are awaiting bonus finalization.</p>}
     {closed && ready.length > 0 && <form onSubmit={submit}>
-      <p>Confirm each name as it appears in payroll. Choose No payout for a vacant role. Area Supervisor amounts for the same recipient are combined under ADMIN.</p>
+      <p>Confirm the GM and AM payroll names. Choose No payout for a vacant manager role. DASH routes supervisor bonuses using store assignments and combines each recipient’s amounts under ADMIN.</p>
       <div className="bonuses-scroll"><table><thead><tr><th>Store</th>{payoutRoles.map(([role,label]) => <th key={role}>{label}</th>)}</tr></thead>
         <tbody>{ready.map(item => <tr key={item.id}><th scope="row">{item.name} · {item.number}</th>
           {payoutRoles.map(([role,label]) => {
             const amount = item.estimate[role];
             const skipped = payees[item.id]?.[role] === null;
+            const recipient = state?.supervisor_recipients[item.id];
             return <td key={role}>{amount != null && amount > 0 ? <>
               <strong>{money(amount)}</strong>
-              <input aria-label={`${item.name} ${label} payroll name`} placeholder="Payroll name" maxLength={160}
-                required={!skipped} disabled={skipped || busy} value={payees[item.id]?.[role] ?? ""}
-                onChange={event => change(item.id,role,event.target.value)} />
-              <label className="bonus-no-payout"><input type="checkbox" checked={skipped} disabled={busy}
-                onChange={event => change(item.id,role,event.target.checked ? null : "")} /> No payout</label>
+              {role === "supervisor" ? <small>{recipient?.name
+                ? recipient.name + (recipient.source === "fallback" ? " · Admin fallback" : "")
+                : recipient?.source === "multiple" ? "Multiple supervisors assigned. Review Team Access." : "No supervisor assigned. Review Team Access."}</small>
+                : <><input aria-label={`${item.name} ${label} payroll name`} placeholder="Payroll name" maxLength={160}
+                  required={!skipped} disabled={skipped || busy} value={payees[item.id]?.[role] ?? ""}
+                  onChange={event => change(item.id,role,event.target.value)} />
+                <label className="bonus-no-payout"><input type="checkbox" checked={skipped} disabled={busy}
+                  onChange={event => change(item.id,role,event.target.checked ? null : "")} /> No payout</label></>}
             </> : "—"}</td>;
           })}</tr>)}</tbody></table></div>
       <button className="button primary" type="submit" disabled={busy || !complete}>Add finalized bonuses to Payroll</button>
