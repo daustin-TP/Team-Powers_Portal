@@ -14,7 +14,35 @@ vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, context);
 
-const { seasonalTransitionWeight, shiftedSeasonalInterval, unusableDemandDates } = context.exports;
+const { applyHourlySalesTarget, historicalDemandWeight, seasonalTransitionWeight, shiftedSeasonalInterval, unusableDemandDates } = context.exports;
+
+test('promotional data keeps partial weight on the recorded dates only', () => {
+  const events = [{ start_date: '2026-11-30', end_date: '2026-12-09', historical_demand_weight: 0.25 }];
+  assert.deepEqual(
+    ['2026-11-29', '2026-11-30', '2026-12-09', '2026-12-10'].map((date) => historicalDemandWeight(date, events)),
+    [1, 0.25, 0.25, 1],
+  );
+});
+
+test('imported hourly sales preserve quarter-hour proportions and exact cents', () => {
+  const rows = [10, 20, 30, 40].map((sales) => ({
+    projected_sales: sales, projected_orders: sales / 10,
+    projected_oven_items: sales / 5, projected_deliveries: sales / 20,
+  }));
+  applyHourlySalesTarget(rows, 12.31, { orders: 0, oven: 0, deliveries: 0 });
+  assert.deepEqual(rows.map((row) => row.projected_sales), [1.23, 2.46, 3.7, 4.92]);
+  assert.ok(Math.abs(rows[2].projected_oven_items - 0.74) < 0.000001);
+  applyHourlySalesTarget(rows, 0, { orders: 0, oven: 0, deliveries: 0 });
+  assert.ok(rows.every((row) => Object.values(row).every((value) => value === 0)));
+});
+
+test('imported hours with no history split evenly and use fallback demand rates', () => {
+  const rows = Array.from({ length: 4 }, () => ({
+    projected_sales: 0, projected_orders: 0, projected_oven_items: 0, projected_deliveries: 0,
+  }));
+  applyHourlySalesTarget(rows, 100, { orders: 0.1, oven: 0.2, deliveries: 0.04 });
+  assert.ok(rows.every((row) => row.projected_sales === 25 && row.projected_oven_items === 5 && row.projected_deliveries === 1));
+});
 
 test('non-daylight fallback shifts demand 45 minutes earlier', () => {
   assert.equal(shiftedSeasonalInterval('18:00', 'non_daylight'), '17:15');

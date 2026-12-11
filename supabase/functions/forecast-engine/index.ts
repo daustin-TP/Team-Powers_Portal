@@ -48,6 +48,7 @@ type SchedulingEvent = {
   order_count_lift_percent: number | null;
   oven_items_lift_percent: number | null;
   delivery_lift_percent: number | null;
+  historical_demand_weight?: number;
 };
 type IntervalProjection = {
   business_date: string;
@@ -128,6 +129,31 @@ const isFullDayClosure = (event: SchedulingEvent) =>
   event.impact_mode === "manual" && Number(event.sales_lift_percent) <= -100
   && (event.all_day || !event.start_time || !event.end_time);
 
+type HourlySalesTarget = { business_date: string; hour_start: string; target_sales: number };
+
+export function applyHourlySalesTarget(
+  rows: IntervalProjection[],
+  sales: number,
+  fallback: { orders: number; oven: number; deliveries: number },
+) {
+  const modeledSales = rows.reduce((sum, row) => sum + row.projected_sales, 0);
+  const targetCents = Math.round(sales * 100);
+  let cumulativeShare = 0;
+  let allocatedCents = 0;
+  rows.forEach((row, index) => {
+    const baseSales = row.projected_sales;
+    cumulativeShare += modeledSales > 0 ? baseSales / modeledSales : 1 / rows.length;
+    const cumulativeCents = index === rows.length - 1 ? targetCents : Math.round(targetCents * cumulativeShare);
+    const projectedSales = (cumulativeCents - allocatedCents) / 100;
+    allocatedCents = cumulativeCents;
+    const scale = baseSales > 0 ? projectedSales / baseSales : 0;
+    row.projected_sales = projectedSales;
+    row.projected_orders = baseSales > 0 ? row.projected_orders * scale : projectedSales * fallback.orders;
+    row.projected_oven_items = baseSales > 0 ? row.projected_oven_items * scale : projectedSales * fallback.oven;
+    row.projected_deliveries = baseSales > 0 ? row.projected_deliveries * scale : projectedSales * fallback.deliveries;
+  });
+}
+
 export function unusableDemandDates(
   rows: RecentInterval[],
   historyWeeks: string[],
@@ -155,6 +181,15 @@ export function unusableDemandDates(
     }
   }
   return { excludedDates, excludedWeekEnds };
+}
+export function historicalDemandWeight(date: string, events: SchedulingEvent[]) {
+  let weight = 1;
+  for (const event of events) {
+    if (date >= event.start_date && date <= event.end_date) {
+      weight = Math.min(weight, Number(event.historical_demand_weight ?? 1));
+    }
+  }
+  return weight;
 }
 const coefficientOfVariation = (values: number[]) => {
   if (values.length < 2) return null;
@@ -744,7 +779,7 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
   const historyWeeks = Array.from({ length: 12 }, (_, index) => addDays(historyStart, index * 7));
   const kpiHistoryStart = addDays(weekStart, -420);
 
-  const [setsResult, recentResults, kpiResult, eventsResult, historicalEventsResult, settingsResult, hoursResult, storeResult, adjustmentsResult] = await Promise.all([
+  const [setsResult, recentResults, kpiResult, eventsResult, historicalEventsResult, settingsResult, hoursResult, storeResult, adjustmentsResult, targetsResult] = await Promise.all([
     admin.from("labor_baseline_sets").select("id,weeks_count,period_end,season").eq("store_id", storeId).eq("active", true).order("period_end", { ascending: false }),
     // Each week has at most 672 quarter-hours, below the API's row limit.
     Promise.all(historyWeeks.map((week) => admin.from("labor_metric_intervals")
@@ -752,14 +787,22 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
       .eq("store_id", storeId).gte("business_date", week).lt("business_date", addDays(week, 7)))),
     admin.from("kpi_weekly_results").select("week_end,metrics").eq("store_id", storeId).gte("week_end", kpiHistoryStart).lt("week_end", weekStart).order("week_end", { ascending: false }),
     admin.from("labor_scheduling_events").select("id,name,category,start_date,end_date,all_day,start_time,end_time,impact_mode,sales_lift_percent,order_count_lift_percent,oven_items_lift_percent,delivery_lift_percent").eq("status", "active").lte("start_date", weekEnd).gte("end_date", weekStart).or(`scope.eq.company,store_id.eq.${storeId}`),
-    admin.from("labor_scheduling_events").select("id,name,category,start_date,end_date,all_day,start_time,end_time,impact_mode,sales_lift_percent,order_count_lift_percent,oven_items_lift_percent,delivery_lift_percent").eq("status", "active").lt("start_date", weekStart).gte("end_date", historyStart).or(`scope.eq.company,store_id.eq.${storeId}`),
+    admin.from("labor_scheduling_events").select("id,name,category,start_date,end_date,all_day,start_time,end_time,impact_mode,sales_lift_percent,order_count_lift_percent,oven_items_lift_percent,delivery_lift_percent,historical_demand_weight").eq("status", "active").lt("start_date", weekStart).gte("end_date", historyStart).or(`scope.eq.company,store_id.eq.${storeId}`),
     admin.from("labor_store_settings").select("*").eq("store_id", storeId).maybeSingle(),
     admin.from("labor_store_hours").select("day_of_week,open_time,close_time").eq("store_id", storeId),
     admin.from("stores").select("id,name,store_number").eq("id", storeId).single(),
     admin.from("labor_interval_adjustments").select("scope,week_start,day_of_week,interval_start,handling,prep_minutes").eq("store_id", storeId).or(`scope.eq.recurring,and(scope.eq.week,week_start.eq.${weekStart})`),
+    admin.from("labor_hourly_sales_targets").select("business_date,hour_start,target_sales").eq("store_id", storeId).gte("business_date", weekStart).lte("business_date", weekEnd),
   ]);
-  const firstError = setsResult.error || recentResults.find((result) => result.error)?.error || kpiResult.error || eventsResult.error || historicalEventsResult.error || settingsResult.error || hoursResult.error || storeResult.error || adjustmentsResult.error;
+  const firstError = setsResult.error || recentResults.find((result) => result.error)?.error || kpiResult.error || eventsResult.error || historicalEventsResult.error || settingsResult.error || hoursResult.error || storeResult.error || adjustmentsResult.error || targetsResult.error;
   if (firstError) throw firstError;
+  const targets = (targetsResult.data ?? []) as HourlySalesTarget[];
+  const targetsByDate = new Map<string, Map<number, number>>();
+  for (const target of targets) {
+    const dateTargets = targetsByDate.get(target.business_date) ?? new Map<number, number>();
+    dateTargets.set(timeMinutes(target.hour_start), Number(target.target_sales));
+    targetsByDate.set(target.business_date, dateTargets);
+  }
 
   const allBaselineSets = (setsResult.data ?? []) as BaselineSet[];
   const seasonalBaselineSets = allBaselineSets.filter((set) => set.season === season);
@@ -792,6 +835,11 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
   if (baselineFallbackUsed) applySeasonalClockShift(baseline, season);
 
   const historicalEvents = (historicalEventsResult.data ?? []) as SchedulingEvent[];
+  const reducedHistoryEvents = historicalEvents.filter((event) => Number(event.historical_demand_weight) < 1);
+  const historyWeightByDate = new Map(historyWeeks.flatMap((week) => Array.from({ length: 7 }, (_, day) => {
+    const date = addDays(week, day);
+    return [date, historicalDemandWeight(date, reducedHistoryEvents)] as const;
+  })));
   const expectedSalesDays = new Set(baselineRows.filter((row) => metricValue(row, "sales") > 0).map((row) => Number(row.day_of_week)));
   const historyRows = recentResults.flatMap((result) => result.data ?? []) as RecentInterval[];
   const { excludedDates, excludedWeekEnds } = unusableDemandDates(historyRows, historyWeeks, expectedSalesDays, historicalEvents);
@@ -810,7 +858,8 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
       seasonalWeights.set(row.business_date, seasonal);
     }
     if (!seasonal.matches && !baselineFallbackUsed) continue;
-    const { weight } = seasonal;
+    const weight = seasonal.weight * (historyWeightByDate.get(row.business_date) ?? 1);
+    if (!weight) continue;
     if (weight > 1) transitionRowsUsed += 1;
     const interval = seasonal.matches ? row.interval_start : shiftedSeasonalInterval(row.interval_start, season);
     const key = keyFor(mondayIndex(row.business_date), interval);
@@ -827,21 +876,23 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     week_end: String(row.week_end),
     sales: Number((row.metrics as Record<string, unknown>)?.royalty_sales) || 0,
     orders: Number((row.metrics as Record<string, unknown>)?.order_count) || 0,
-  })).filter((row) => row.sales > 0);
+    weight: average(Array.from({ length: 7 }, (_, offset) => historyWeightByDate.get(addDays(String(row.week_end), -offset)) ?? 1)),
+  })).filter((row) => row.sales > 0 && row.weight > 0);
   const weightedKpi = (metric: "orders") => {
     let total = 0; let weightTotal = 0;
     for (const row of kpiRows) {
       const value = row[metric];
       if (!value) continue;
       const age = Math.max(0, daysBetween(row.week_end, weekEnd) / 7);
-      const weight = 0.82 ** age;
+      const weight = 0.82 ** age * row.weight;
       total += value * weight; weightTotal += weight;
     }
     return weightTotal ? total / weightTotal : 0;
   };
-  const recentFourSales = average(kpiRows.slice(0, 4).map((row) => row.sales));
-  const thirteenWeekSales = average(kpiRows.slice(0, 13).map((row) => row.sales));
-  const priorFourSales = average(kpiRows.slice(4, 8).map((row) => row.sales));
+  const averageSales = (rows: typeof kpiRows) => weightedAverage(rows.map((row) => ({ value: row.sales, weight: row.weight })));
+  const recentFourSales = averageSales(kpiRows.slice(0, 4));
+  const thirteenWeekSales = averageSales(kpiRows.slice(0, 13));
+  const priorFourSales = averageSales(kpiRows.slice(4, 8));
   const lastYearTarget = addDays(weekEnd, -364);
   const lastYearMatch = kpiRows
     .map((row) => ({ ...row, distance: Math.abs(daysBetween(row.week_end, lastYearTarget)) }))
@@ -849,7 +900,15 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     .sort((left, right) => left.distance - right.distance)[0];
   const momentum = priorFourSales > 0 ? clamp(((recentFourSales / priorFourSales) - 1) * 0.25, -0.10, 0.10) : 0;
 
-  const intervalKeys = Array.from(baseline.keys()).sort((left, right) => {
+  const keys = new Set(baseline.keys());
+  for (const [date, dateTargets] of targetsByDate) {
+    for (const hour of dateTargets.keys()) {
+      for (let offset = 0; offset < 60; offset += 15) {
+        keys.add(keyFor(daysBetween(weekStart, date), clockTime(hour + offset)));
+      }
+    }
+  }
+  const intervalKeys = Array.from(keys).sort((left, right) => {
     const [leftDay, leftTime] = left.split("|"); const [rightDay, rightTime] = right.split("|");
     return Number(leftDay) - Number(rightDay) || leftTime.localeCompare(rightTime);
   });
@@ -900,17 +959,17 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     const [dayText, interval] = key.split("|");
     const day = Number(dayText);
     const date = addDays(weekStart, day);
-    const base = baseline.get(key)!;
+    const base = baseline.get(key);
     const fresh = recent.get(key);
     const blend = (metric: MetricName) => {
-      const baselineValue = base[metric];
+      const baselineValue = base?.[metric] ?? 0;
       if (!fresh) return baselineValue;
       const weight = metric === "sales" ? fresh.salesWeight : metric === "oven" ? fresh.ovenWeight : fresh.deliveryWeight;
       const total = metric === "sales" ? fresh.sales : metric === "oven" ? fresh.oven : fresh.deliveries;
       if (!weight) return baselineValue;
       const recentValue = total / weight;
       const recentShare = transitionRowsUsed > 0 ? 0.65 : 0.50;
-      return baselineValue * (1 - recentShare) + recentValue * recentShare;
+      return base ? baselineValue * (1 - recentShare) + recentValue * recentShare : recentValue;
     };
     let sales = blend("sales");
     let oven = blend("oven");
@@ -990,6 +1049,29 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
       .filter((window) => window.end >= closeMinute - 15 && window.start > openMinute)
       .sort((left, right) => left.start - right.start)[0];
     if (earlyClose) hours.set(day, { ...storeHours, close: clockTime(earlyClose.start).slice(0, 5) });
+  }
+
+  if (targetsByDate.size) {
+    const fallback = {
+      orders: rawIntervals.reduce((sum, row) => sum + row.projected_orders, 0) / salesTotal,
+      oven: rawIntervals.reduce((sum, row) => sum + row.projected_oven_items, 0) / salesTotal,
+      deliveries: rawIntervals.reduce((sum, row) => sum + row.projected_deliveries, 0) / salesTotal,
+    };
+    for (const [date, dateTargets] of targetsByDate) {
+      const window = hours.get(daysBetween(weekStart, date));
+      const groups = new Map<number, IntervalProjection[]>();
+      for (const row of rawIntervals.filter((item) => item.business_date === date)) {
+        const hour = Math.floor(timeMinutes(row.interval_start) / 60) * 60;
+        if (!window || !isWithinBusinessHours(row.interval_start, window.open, window.close) || !dateTargets.has(hour)) {
+          row.projected_sales = row.projected_orders = row.projected_oven_items = row.projected_deliveries = 0;
+          continue;
+        }
+        const group = groups.get(hour) ?? [];
+        group.push(row);
+        groups.set(hour, group);
+      }
+      for (const [hour, group] of groups) applyHourlySalesTarget(group, dateTargets.get(hour)!, fallback);
+    }
   }
 
   // Detect isolated demand spikes before staffing is calculated. A confirmed timed order keeps
@@ -1098,6 +1180,7 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
   ];
   if (transitionRowsUsed) reasons.push("Current-year post-clock-change interval results receive extra weight during the first four transition weeks");
   if (excludedDates.size) reasons.push(`Skipped ${excludedDates.size} historical day(s) with closed, zero, or missing sales and ${excludedWeekEnds.size} affected weekly total(s)`);
+  if (reducedHistoryEvents.length) reasons.push(`Reduced regular forecast weighting for ${reducedHistoryEvents.map((event) => event.name).join(", ")}`);
   if (baselineFallbackUsed) reasons.push("Seasonal fallback lowers confidence until this store records its own post-change history");
   if (learningEvents) reasons.push(`${learningEvents} event${learningEvents === 1 ? " has" : "s have"} no learned lift yet`);
   if (learnedEvents.length) reasons.push(`${learnedEvents.length} event${learnedEvents.length === 1 ? " uses" : "s use"} measured demand from prior matching occurrences`);
@@ -1115,7 +1198,9 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
       projected_oven_items: round(rows.reduce((sum, row) => sum + row.projected_oven_items, 0)),
       projected_deliveries: round(rows.reduce((sum, row) => sum + row.projected_deliveries, 0)),
       low_sales: round(projectedSales * (1 - uncertainty)), high_sales: round(projectedSales * (1 + uncertainty)),
-      applied_adjustments: applied,
+      applied_adjustments: targetsByDate.has(addDays(weekStart, day))
+        ? [...applied, { name: "Imported hourly sales projections", mode: "hourly_sales_target" }]
+        : applied,
     };
   });
   const weekly = {
@@ -1136,6 +1221,7 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
       baseline_source_season: baselineSets[0]?.season ?? season, transition_rows_used: transitionRowsUsed, recent_kpi_weeks: kpiRows.length,
       recent_interval_weeks: recentWeekKeys.size, volatility, store: storeResult.data,
       excluded_demand_dates: [...excludedDates].sort(), excluded_weekly_totals: [...excludedWeekEnds].sort(),
+      reduced_weight_demand_dates: Array.from(historyWeightByDate).filter(([, weight]) => weight < 1).map(([date, weight]) => ({ date, weight })),
       sales_components: {
         recent_four_week: round(recentFourSales), thirteen_week: round(thirteenWeekSales),
         same_week_last_year: round(lastYearMatch?.sales || 0), momentum_percent: round(momentum * 100, 2),
