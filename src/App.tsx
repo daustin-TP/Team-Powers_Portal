@@ -322,6 +322,7 @@ export default function App() {
     window.sessionStorage.removeItem("dashos:promotion-link");
     if (linkedVisitId && ["supervisor", "admin"].includes(profile.role)) setSection("supervisor-dashboard");
     if (linkedPromotions && ["supervisor", "admin"].includes(profile.role)) setSection("evaluations");
+    if (new URLSearchParams(window.location.search).has("calendar_connection") && ["supervisor", "admin"].includes(profile.role)) setSection("calendar");
   }, [profile, visibleNavigation, linkedVisitId, linkedPromotions]);
 
   const signOut = async () => {

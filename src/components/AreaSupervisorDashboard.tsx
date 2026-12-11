@@ -19,6 +19,7 @@ type Visit = {
   end_time: string;
   purpose: string;
   notes: string | null;
+  google_calendar_sync: boolean;
   status: "tentative" | "confirmed" | "cancelled";
   weekly_plan_id: string | null;
   edited_from_original: boolean;
@@ -119,7 +120,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
   const [kpi, setKpi] = useState<KpiData>({});
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingVisitId, setEditingVisitId] = useState<string | null>(null);
-  const [newVisit, setNewVisit] = useState({ store_id: "", visit_date: monday(), start_time: "09:00", end_time: "12:00", purpose: "General Supervisor Visit", notes: "" });
+  const [newVisit, setNewVisit] = useState({ store_id: "", visit_date: monday(), start_time: "09:00", end_time: "12:00", purpose: "General Supervisor Visit", notes: "", google_calendar_sync: true });
   const visitHasDetails = newVisit.purpose === "Other" ? Boolean(newVisit.notes.trim()) : Boolean(newVisit.store_id);
   const [trainingPhotoVisit, setTrainingPhotoVisit] = useState<Visit | null>(null);
   const [loading, setLoading] = useState(true);
@@ -170,7 +171,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
       supabase.from("stores").select("id,name,store_number").eq("active", true).order("name"),
       supabase.from("profile_store_assignments").select("store_id").eq("profile_id", supervisorId),
       supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at,auto_completed_at").eq("supervisor_id", supervisorId).eq("week_start", weekStart).maybeSingle(),
-      supabase.from("supervisor_visit_schedules").select("id,supervisor_id,store_id,visit_date,start_time,end_time,purpose,notes,status,weekly_plan_id,edited_from_original,last_change_reason").eq("supervisor_id", supervisorId).gte("visit_date", weekStart).lte("visit_date", weekEnd).neq("status", "cancelled").order("visit_date").order("start_time"),
+      supabase.from("supervisor_visit_schedules").select("id,supervisor_id,store_id,visit_date,start_time,end_time,purpose,notes,google_calendar_sync,status,weekly_plan_id,edited_from_original,last_change_reason").eq("supervisor_id", supervisorId).gte("visit_date", weekStart).lte("visit_date", weekEnd).neq("status", "cancelled").order("visit_date").order("start_time"),
       supabase.from("supervisor_visit_logs").select("schedule_id,status,completion_percent").eq("supervisor_id", supervisorId).gte("visit_date", weekStart).lte("visit_date", weekEnd).not("schedule_id", "is", null),
       supabase.from("supervisor_cut_tests").select("id,supervisor_id,store_id,week_start,result,made_by,image_path,additional_image_paths,created_at").eq("supervisor_id", supervisorId).eq("week_start", weekStart).order("created_at", { ascending: false }),
       supabase.from("supervisor_weekly_plans").select("id,supervisor_id,week_start,days_off,hours_by_day,rush_shifts,top_priorities,store_checklist,notes,status,updated_by,updated_at,auto_completed_at").eq("supervisor_id", supervisorId).order("week_start", { ascending: false }).limit(52),
@@ -239,12 +240,12 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     const nextStart = startTime ?? newVisit.start_time;
     const nextEnd = startTime ? scheduleClock(Math.min(scheduleMinutes(startTime) + 60, timelineEndMinutes)) : newVisit.end_time;
     setEditingVisitId(null);
-    setNewVisit((current) => ({ ...current, purpose, notes: "", visit_date: visitDate, start_time: nextStart, end_time: nextEnd, store_id: eligibleStores.some((store) => store.id === current.store_id) ? current.store_id : (eligibleStores[0]?.id ?? "") }));
+    setNewVisit((current) => ({ ...current, purpose, notes: "", google_calendar_sync: true, visit_date: visitDate, start_time: nextStart, end_time: nextEnd, store_id: eligibleStores.some((store) => store.id === current.store_id) ? current.store_id : (eligibleStores[0]?.id ?? "") }));
     setEditorOpen(true);
   };
   const openEditVisit = (visit: Visit) => {
     setEditingVisitId(visit.id);
-    setNewVisit({ store_id: visit.store_id ?? "", visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: isTrainingVisit(visit.purpose) ? "Training" : visit.purpose, notes: visit.notes ?? "" });
+    setNewVisit({ store_id: visit.store_id ?? "", visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: isTrainingVisit(visit.purpose) ? "Training" : visit.purpose, notes: visit.notes ?? "", google_calendar_sync: visit.google_calendar_sync });
     setEditorOpen(true);
   };
   const addVisit = () => {
@@ -277,7 +278,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     const stagedVisit: Visit = {
       id: crypto.randomUUID(), supervisor_id: supervisorId, store_id: eligibleStores[0].id, visit_date: visitDate,
       start_time: startTime, end_time: scheduleClock(Math.min(scheduleMinutes(startTime) + 60, timelineEndMinutes)),
-      purpose, notes: "", weekly_plan_id: plan?.id ?? null, status: "tentative", edited_from_original: false,
+      purpose, notes: "", google_calendar_sync: true, weekly_plan_id: plan?.id ?? null, status: "tentative", edited_from_original: false,
       last_change_reason: null, _draft: true, _dirty: true,
     };
     setVisits((current) => [...current, stagedVisit].sort((left, right) => left.visit_date.localeCompare(right.visit_date) || scheduleMinutes(left.start_time) - scheduleMinutes(right.start_time)));
@@ -349,10 +350,10 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
     const drafts = visits.filter((visit) => visit._draft && !visit._deleted);
     const changed = visits.filter((visit) => !visit._draft && visit._dirty && !visit._deleted);
     const removed = visits.filter((visit) => !visit._draft && visit._deleted);
-    const insertPayload = drafts.map((visit) => ({ id: visit.id, supervisor_id: supervisorId, store_id: visit.purpose === "Other" ? null : visit.store_id, visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: visit.purpose, notes: visit.notes?.trim(), weekly_plan_id: savedPlan?.id ?? null, status: "tentative", created_by: profile.id, updated_by: profile.id }));
+    const insertPayload = drafts.map((visit) => ({ id: visit.id, supervisor_id: supervisorId, store_id: visit.purpose === "Other" ? null : visit.store_id, visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: visit.purpose, notes: visit.notes?.trim(), google_calendar_sync: visit.google_calendar_sync, weekly_plan_id: savedPlan?.id ?? null, status: "tentative", created_by: profile.id, updated_by: profile.id }));
     const results = await Promise.all([
       insertPayload.length ? client.from("supervisor_visit_schedules").upsert(insertPayload, { onConflict: "id" }) : Promise.resolve({ error: null }),
-      ...changed.map((visit) => client.from("supervisor_visit_schedules").update({ store_id: visit.purpose === "Other" ? null : visit.store_id, visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: visit.purpose, notes: visit.notes?.trim(), weekly_plan_id: savedPlan?.id ?? visit.weekly_plan_id, last_change_reason: visit.last_change_reason, updated_by: profile.id }).eq("id", visit.id)),
+      ...changed.map((visit) => client.from("supervisor_visit_schedules").update({ store_id: visit.purpose === "Other" ? null : visit.store_id, visit_date: visit.visit_date, start_time: visit.start_time.slice(0, 5), end_time: visit.end_time.slice(0, 5), purpose: visit.purpose, notes: visit.notes?.trim(), google_calendar_sync: visit.google_calendar_sync, weekly_plan_id: savedPlan?.id ?? visit.weekly_plan_id, last_change_reason: visit.last_change_reason, updated_by: profile.id }).eq("id", visit.id)),
       ...(removed.length ? [client.from("supervisor_visit_schedules").update({ status: "cancelled", updated_by: profile.id }).in("id", removed.map((visit) => visit.id))] : []),
     ]);
     const error = results.find((result) => result.error)?.error;
@@ -480,6 +481,7 @@ export default function AreaSupervisorDashboard({ profile, initialVisitId }: { p
       <div className="calendar-form-row"><label>Start<select value={newVisit.start_time} onChange={(event) => setNewVisit({ ...newVisit, start_time: event.target.value })}>{timeOptions.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}</select></label><label>End<select value={newVisit.end_time} onChange={(event) => setNewVisit({ ...newVisit, end_time: event.target.value })}>{timeOptions.map((time) => <option key={time} value={time}>{timeLabel(time)}</option>)}</select></label></div>
       <label>Visit type<select value={newVisit.purpose} onChange={(event) => { const purpose = event.target.value; const eligible = storesForVisit(purpose, newVisit.store_id); setNewVisit({ ...newVisit, purpose, store_id: eligible.some((store) => store.id === newVisit.store_id) ? newVisit.store_id : (eligible[0]?.id ?? "") }); }}>{!visitOptions.includes(newVisit.purpose) && <option disabled>{newVisit.purpose}</option>}{visitOptions.map((option) => <option key={option}>{option}</option>)}</select></label>
       <small>Only stores assigned to this Area Supervisor are available.</small>
+      <label className="check-row"><input type="checkbox" checked={newVisit.google_calendar_sync} onChange={event=>setNewVisit({...newVisit,google_calendar_sync:event.target.checked})}/><span>Sync to the Area Supervisor’s private Google Calendar</span></label>
       <label>{newVisit.purpose === "Other" ? "What is the activity?" : <>Notes <small>(optional)</small></>}<textarea rows={3} value={newVisit.notes} onChange={(event) => setNewVisit({ ...newVisit, notes: event.target.value })}/></label><p className="visit-editor-preview">{newVisit.visit_date ? `${dateLabel(newVisit.visit_date)} · ${timeLabel(newVisit.start_time)}–${timeLabel(newVisit.end_time)}` : "Choose a date and time"}</p>
       <div className="button-row"><button className="button secondary" onClick={() => { setEditorOpen(false); setEditingVisitId(null); }}>Cancel</button><button className="button primary" disabled={!visitHasDetails || scheduleMinutes(newVisit.end_time) <= scheduleMinutes(newVisit.start_time)} onClick={addVisit}>{editingVisitId ? <Save size={16}/> : <Plus size={16}/>} {editingVisitId ? "Save visit changes" : "Add to weekly board"}</button></div>
     </section></div>}

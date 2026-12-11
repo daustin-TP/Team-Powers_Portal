@@ -181,6 +181,8 @@ type SchedulingEvent = {
   recurrence: "none" | "annual";
   status: "draft" | "active" | "cancelled";
   impact_mode: "learning" | "manual";
+  google_calendar_sync?: boolean;
+  audience?: "everyone" | "leadership" | "supervisors" | "admin";
   sales_lift_percent: number | null;
   order_count_lift_percent: number | null;
   oven_items_lift_percent: number | null;
@@ -334,7 +336,7 @@ function emptyEvent(weekStart: string, storeId: string, canCreateCompany: boolea
   return {
     id: "", scope: canCreateCompany ? "company" : "store", store_id: canCreateCompany ? "" : storeId,
     name: "", category: "custom", start_date: weekStart, end_date: weekStart, all_day: true,
-    start_time: null, end_time: null, recurrence: "none", status: "active", impact_mode: "learning",
+    start_time: null, end_time: null, recurrence: "none", status: "active", impact_mode: "learning", google_calendar_sync: false,
     sales_lift_percent: "", order_count_lift_percent: "", oven_items_lift_percent: "", delivery_lift_percent: "", notes: "",
   };
 }
@@ -1026,7 +1028,7 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
   };
   const reuseEvent = (event: SchedulingEvent) => {
     const duration = Math.max(0, Math.round((new Date(`${event.end_date}T12:00:00`).getTime() - new Date(`${event.start_date}T12:00:00`).getTime()) / 86400000));
-    setEventForm({ ...event, id: "", store_id: event.scope === "company" ? "" : storeId, start_date: weekStart, end_date: addIsoDays(weekStart, duration), status: "active", sales_lift_percent: event.sales_lift_percent?.toString() ?? "", order_count_lift_percent: event.order_count_lift_percent?.toString() ?? "", oven_items_lift_percent: event.oven_items_lift_percent?.toString() ?? "", delivery_lift_percent: event.delivery_lift_percent?.toString() ?? "" });
+    setEventForm({ ...event, id: "", google_calendar_sync: event.scope === "company" && event.audience === "everyone" && event.google_calendar_sync, store_id: event.scope === "company" ? "" : storeId, start_date: weekStart, end_date: addIsoDays(weekStart, duration), status: "active", sales_lift_percent: event.sales_lift_percent?.toString() ?? "", order_count_lift_percent: event.order_count_lift_percent?.toString() ?? "", oven_items_lift_percent: event.oven_items_lift_percent?.toString() ?? "", delivery_lift_percent: event.delivery_lift_percent?.toString() ?? "" });
     setView("events"); setMessage(`Copied “${event.name}” into the selected week. Review the dates and save it to reuse the event.`);
   };
   const saveOutlierDecision = async (row: DemandInterval, scope: "week" | "recurring", handling: "timed_order" | "ignore_staffing" | "keep_full") => {
@@ -1078,6 +1080,8 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
       start_time: eventForm.all_day ? null : eventForm.start_time,
       end_time: eventForm.all_day ? null : eventForm.end_time,
       recurrence: eventForm.recurrence, status: eventForm.status, impact_mode: eventForm.impact_mode,
+      google_calendar_sync: Boolean(eventForm.google_calendar_sync && (!eventForm.audience || eventForm.audience === "everyone")),
+      ...(eventForm.google_calendar_sync && !eventForm.id ? { audience: "everyone" as const } : {}),
       sales_lift_percent: lift(eventForm.sales_lift_percent), order_count_lift_percent: lift(eventForm.order_count_lift_percent),
       oven_items_lift_percent: lift(eventForm.oven_items_lift_percent), delivery_lift_percent: lift(eventForm.delivery_lift_percent),
       notes: eventForm.notes?.trim() || null, updated_by: profile.id, updated_at: new Date().toISOString(),
@@ -1398,9 +1402,10 @@ export default function LaborManagement({ profile }: { profile: Profile }) {
             <div className="panel-heading"><div><p className="eyebrow">Demand intelligence</p><h2>{eventForm.id ? "Edit scheduling event" : "Add scheduling event"}</h2><p>Record promotions, holidays, school events, sports, weather, and local traffic drivers.</p></div></div>
             <div className="labor-event-form">
               <label>Event name<input value={eventForm.name} onChange={(event) => setEventForm({ ...eventForm, name: event.target.value })} placeholder="Example: Homecoming game" /></label>
-              <div className="labor-event-form-row"><label>Scope<select value={eventForm.scope} onChange={(event) => { const scope = event.target.value as EventForm["scope"]; setEventForm({ ...eventForm, scope, store_id: scope === "company" ? "" : (eventForm.store_id || storeId) }); }}><option value="store">Store-specific</option>{canCreateCompanyEvent && <option value="company">Company-wide</option>}</select></label><label>Category<select value={eventForm.category} onChange={(event) => setEventForm({ ...eventForm, category: event.target.value as EventForm["category"] })}>{["promotion","holiday","local_event","school","sports","weather","operations","custom"].map((category) => <option key={category} value={category}>{category.replace("_", " ")}</option>)}</select></label></div>
+              <div className="labor-event-form-row"><label>Scope<select value={eventForm.scope} onChange={(event) => { const scope = event.target.value as EventForm["scope"]; setEventForm({ ...eventForm, scope, google_calendar_sync: false, store_id: scope === "company" ? "" : (eventForm.store_id || storeId) }); }}><option value="store">Store-specific</option>{canCreateCompanyEvent && <option value="company">Company-wide</option>}</select></label><label>Category<select value={eventForm.category} onChange={(event) => setEventForm({ ...eventForm, category: event.target.value as EventForm["category"] })}>{["promotion","holiday","local_event","school","sports","weather","operations","custom"].map((category) => <option key={category} value={category}>{category.replace("_", " ")}</option>)}</select></label></div>
               {eventForm.scope === "store" && <label>Store<select value={eventForm.store_id || storeId} onChange={(event) => setEventForm({ ...eventForm, store_id: event.target.value })}>{stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>}
               <div className="labor-event-form-row"><label>Starts<input type="date" value={eventForm.start_date} onChange={(event) => setEventForm({ ...eventForm, start_date: event.target.value, end_date: eventForm.end_date < event.target.value ? event.target.value : eventForm.end_date })} /></label><label>Ends<input type="date" value={eventForm.end_date} onChange={(event) => setEventForm({ ...eventForm, end_date: event.target.value })} /></label></div>
+              {(!eventForm.audience || eventForm.audience === "everyone") && <label className="checkbox-line"><input type="checkbox" checked={Boolean(eventForm.google_calendar_sync)} onChange={event=>setEventForm({...eventForm,google_calendar_sync:event.target.checked})}/>Share the event title and time with Team Powers Google Calendar members</label>}
               <label className="checkbox-line"><input type="checkbox" checked={eventForm.all_day} onChange={(event) => setEventForm({ ...eventForm, all_day: event.target.checked })} />All-day event</label>
               {!eventForm.all_day && <div className="labor-event-form-row"><label>Start time<input type="time" value={eventForm.start_time ?? ""} onChange={(event) => setEventForm({ ...eventForm, start_time: event.target.value })} /></label><label>End time<input type="time" value={eventForm.end_time ?? ""} onChange={(event) => setEventForm({ ...eventForm, end_time: event.target.value })} /></label></div>}
               <div className="labor-event-form-row"><label>Recurrence<select value={eventForm.recurrence} onChange={(event) => setEventForm({ ...eventForm, recurrence: event.target.value as EventForm["recurrence"] })}><option value="none">One time</option><option value="annual">Annual</option></select></label><label>Demand handling<select value={eventForm.impact_mode} onChange={(event) => setEventForm({ ...eventForm, impact_mode: event.target.value as EventForm["impact_mode"] })}><option value="learning">Track and learn</option><option value="manual">Use expected lift</option></select></label></div>

@@ -1,0 +1,5 @@
+.calendar-google-settings { margin-bottom: 16px; padding: 12px 16px; }
+.calendar-google-settings summary { color: #075987; font-weight: 700; cursor: pointer; }
+.calendar-google-settings summary svg { vertical-align: text-bottom; margin-right: 4px; }
+.calendar-google-controls { display: grid; gap: 7px; margin-top: 10px; }
+.calendar-google-controls p { margin: 0; }
