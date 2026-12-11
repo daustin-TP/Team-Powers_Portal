@@ -121,6 +121,18 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
   const visible = (data?.stores ?? []).filter(store => !areaStores || areaStores.includes(store.id));
   const store = visible.find(item => item.id === storeId) ?? (visible.length === 1 ? visible[0] : undefined);
   const finalized = (data?.stores ?? []).filter(item => item.finalized_at);
+  const supervisor = profile.role === "supervisor";
+  const areaWeek = supervisor && !data?.closed
+    ? period?.weeks.filter(week => visible.some(item => item.weeks.some(frame => frame.end === week && Object.keys(frame.inputs).length))).at(-1)
+    : undefined;
+  const summaryFrame = (item: Store) => supervisor
+    ? areaWeek ? item.weeks.find(week => week.end === areaWeek) : item.official || item.finalized_at ? item : undefined
+    : displayFrame(item);
+  const areaAmounts = supervisor ? visible.flatMap(item => {
+    const amount = summaryFrame(item)?.estimate.supervisor;
+    return amount == null ? [] : [Math.round(amount * 100)];
+  }) : [];
+  const areaFinal = visible.length > 0 && visible.every(item => item.finalized_at);
   const download = () => {
     if (!period) return;
     const rows = [["Fiscal period","Period start","Period end","Store number","Store","GM bonus","AM bonus","Area Supervisor bonus contribution"],
@@ -150,6 +162,11 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
     {message && <p className="inline-message" role="status">{message}</p>}
     {!data && !error && <p role="status">Loading period bonuses…</p>}
     {data && !visible.length && <p>No stores are assigned for this view.</p>}
+    {supervisor && visible.length > 0 && <section className="panel bonuses-panel bonuses-area-total" aria-label="Combined Area Supervisor bonus">
+      <div><h2>{areaFinal ? "Finalized Area Supervisor bonus" : "Combined Area Supervisor bonus estimate"}</h2>
+        <p>{areaWeek ? `Week ending ${shortDate(areaWeek)}` : "Full period"} · {areaAmounts.length} of {visible.length} assigned stores included</p></div>
+      <strong>{money(areaAmounts.length ? areaAmounts.reduce((sum, amount) => sum + amount, 0) / 100 : null)}</strong>
+    </section>}
     {data && !!visible.length && (admin || visible.length > 1) && <section className="panel bonuses-panel" aria-label="Store bonus summary">
       <div className="bonuses-heading"><div><h2>{areaStores ? "Area summary" : admin ? "Company summary" : "Assigned stores"}</h2>
         <p>{visible.filter(hasProposal).length > 0 && admin && `${visible.filter(hasProposal).length} stores with suggested goal changes · `}{visible.filter(item => item.finalized_at).length} of {visible.length} finalized</p></div>
@@ -158,12 +175,12 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
       <div className="bonuses-scroll"><table>
         <thead><tr><th>Store</th><th>Results</th><th>Bonus pool</th><th>GM</th><th>AM</th>{leadership && <th>Area Supervisor</th>}<th>Status</th></tr></thead>
         <tbody>{visible.map(item => {
-          const frame = displayFrame(item);
+          const frame = summaryFrame(item);
           return <tr key={item.id} className={item.id === store?.id ? "bonuses-selected" : undefined}>
             <th scope="row"><button className="button secondary" disabled={busy} aria-pressed={item.id === store?.id} onClick={() => setStoreId(item.id)}>{item.name} · {item.number}</button></th>
-            <td>{item.official ? "Full period" : "end" in frame ? `Week of ${shortDate((frame as Week).end)}` : "Awaiting results"}</td>
-            <td>{money(frame.estimate.pool)}</td><td>{money(frame.estimate.gm)}</td><td>{money(frame.estimate.am)}</td>
-            {leadership && <td>{money(frame.estimate.supervisor)}</td>}<td>{status(item)}</td>
+            <td>{!frame || !Object.keys(frame.inputs).length ? "Awaiting results" : "end" in frame ? `Week ending ${shortDate((frame as Week).end)}` : "Full period"}</td>
+            <td>{money(frame?.estimate.pool)}</td><td>{money(frame?.estimate.gm)}</td><td>{money(frame?.estimate.am)}</td>
+            {leadership && <td>{money(frame?.estimate.supervisor)}</td>}<td>{status(item)}</td>
           </tr>;
         })}</tbody>
         {admin && visible.some(item => item.finalized_at) && <tfoot><tr><th scope="row" colSpan={3}>Finalized totals in this view</th>
@@ -175,6 +192,89 @@ export default function PeriodBonuses({ profile }: { profile: Profile }) {
     {data && store && <StoreBonus key={period.start + store.id} store={store} period={period} data={data} admin={admin} busy={busy} act={act} />}
     {admin && data?.rules && <RuleEditor key={period.start + JSON.stringify(data.rules)} rules={data.rules}
       canApprove={Boolean(data.can_approve)} busy={busy} act={act} />}
+    {data?.can_approve && <PayrollHandoff key={period.start} period={period} finalized={finalized}
+      closed={data.closed} awaitingCount={data.stores.length - finalized.length} />}
+  </section>;
+}
+
+const payoutRoles = [["gm","GM"],["am","AM"],["supervisor","Area Supervisor"]] as const;
+type PayoutRole = typeof payoutRoles[number][0];
+type PayrollStatus = { due: string; sent: { store_id: string; due: string; status: string; count: number }[] };
+
+function PayrollHandoff({ period, finalized, closed, awaitingCount }: {
+  period: FiscalPeriod; finalized: Store[]; closed: boolean; awaitingCount: number;
+}) {
+  const [state,setState] = useState<PayrollStatus>();
+  const [payees,setPayees] = useState<Record<string,Partial<Record<PayoutRole,string|null>>>>({});
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [notice,setNotice] = useState("");
+  const [refresh,setRefresh] = useState(0);
+  const pending = useRef(false);
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const client = supabase;
+    void client.rpc("period_bonus_payroll",{ p_period:period.start }).then(({ data,error }) => {
+      if (!active) return;
+      if (error) setError(error.message);
+      else setState(data as PayrollStatus);
+    });
+    return () => { active = false; };
+  }, [period.start,refresh]);
+  const ready = state ? finalized.filter(item => !state.sent.some(row => row.store_id === item.id)) : [];
+  const change = (id: string, role: PayoutRole, value: string | null) =>
+    setPayees(current => ({ ...current,[id]:{ ...current[id],[role]:value } }));
+  const complete = ready.every(item => payoutRoles.every(([role]) =>
+    (item.estimate[role] ?? 0) <= 0 || payees[item.id]?.[role] === null || Boolean(payees[item.id]?.[role]?.trim())));
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!supabase || !state || !closed || !ready.length || !complete || pending.current) return;
+    if (!window.confirm(`Add finalized bonuses for ${ready.length} stores to Payroll due ${state.due}? They will be included when that payroll cycle is approved.`)) return;
+    pending.current = true; setBusy(true); setError(""); setNotice("");
+    const { data,error } = await supabase.rpc("period_bonus_payroll",{
+      p_period:period.start,p_due:state.due,
+      p_recipients:Object.fromEntries(ready.map(item => [item.id,payees[item.id] ?? {}])),
+    });
+    if (error) {
+      setError(error.message);
+      if (error.code === "PT409") setRefresh(value => value+1);
+    } else {
+      setState(data as PayrollStatus);
+      setNotice("Finalized bonuses were added to the Payroll review.");
+    }
+    pending.current = false; setBusy(false);
+  };
+  return <section className="panel bonuses-panel">
+    <div className="bonuses-heading"><div><h2>Send finalized bonuses to Payroll</h2>
+      {state && <p>{closed ? "Available payroll" : "Earliest payroll after close"} · Due {shortDate(state.due)}, {state.due.slice(0,4)}</p>}</div>
+      {error && <button className="button secondary" type="button" onClick={() => {setError("");setRefresh(value=>value+1);}}>Refresh payroll status</button>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {Boolean(state?.sent.length) && <ul>{state?.sent.map(row => {
+      const item = finalized.find(entry => entry.id === row.store_id);
+      return <li key={row.store_id}>{item?.name ?? "Store"} · {row.count ? (row.status === "approved" ? "Payroll approved" : "In payroll review") : "No payouts"} · Due {shortDate(row.due)}, {row.due.slice(0,4)}</li>;
+    })}</ul>}
+    {awaitingCount > 0 && <p>{awaitingCount} stores are awaiting bonus finalization.</p>}
+    {closed && ready.length > 0 && <form onSubmit={submit}>
+      <p>Confirm each name as it appears in payroll. Choose No payout for a vacant role. Area Supervisor amounts for the same recipient are combined under ADMIN.</p>
+      <div className="bonuses-scroll"><table><thead><tr><th>Store</th>{payoutRoles.map(([role,label]) => <th key={role}>{label}</th>)}</tr></thead>
+        <tbody>{ready.map(item => <tr key={item.id}><th scope="row">{item.name} · {item.number}</th>
+          {payoutRoles.map(([role,label]) => {
+            const amount = item.estimate[role];
+            const skipped = payees[item.id]?.[role] === null;
+            return <td key={role}>{amount != null && amount > 0 ? <>
+              <strong>{money(amount)}</strong>
+              <input aria-label={`${item.name} ${label} payroll name`} placeholder="Payroll name" maxLength={160}
+                required={!skipped} disabled={skipped || busy} value={payees[item.id]?.[role] ?? ""}
+                onChange={event => change(item.id,role,event.target.value)} />
+              <label className="bonus-no-payout"><input type="checkbox" checked={skipped} disabled={busy}
+                onChange={event => change(item.id,role,event.target.checked ? null : "")} /> No payout</label>
+            </> : "—"}</td>;
+          })}</tr>)}</tbody></table></div>
+      <button className="button primary" type="submit" disabled={busy || !complete}>Add finalized bonuses to Payroll</button>
+    </form>}
   </section>;
 }
 
