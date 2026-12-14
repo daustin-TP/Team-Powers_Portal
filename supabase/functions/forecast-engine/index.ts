@@ -1211,12 +1211,21 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     low_sales: round(daily.reduce((sum, row) => sum + row.low_sales, 0)),
     high_sales: round(daily.reduce((sum, row) => sum + row.high_sales, 0)),
   };
+  const generatedShifts = buildSuggestedShifts("", rawIntervals, hours, settings);
+  const generatedSchedule = daily.map((day) => ({
+    projected_sales: day.projected_sales,
+    hours: generatedShifts.filter((shift) => shift.day_of_week === day.day_of_week).reduce((sum, shift) => {
+      const minutes = (timeMinutes(shift.end_time) - timeMinutes(shift.start_time) + 1440) % 1440;
+      return sum + (minutes || 1440) / 60;
+    }, 0),
+  }));
 
   await admin.from("demand_forecast_runs").update({ is_current: false, status: "superseded", updated_at: new Date().toISOString() }).eq("store_id", storeId).eq("week_start", weekStart).eq("is_current", true);
   const { data: run, error: runError } = await admin.from("demand_forecast_runs").insert({
     store_id: storeId, week_start: weekStart, week_end: weekEnd, season, method_version: forecastMethod,
     confidence_score: score, confidence_level: confidenceLevel(score), confidence_reasons: reasons,
     input_summary: {
+      generated_schedule: generatedSchedule,
       baseline_sets: baselineSets.length, baseline_weeks: baselineWeeks, baseline_fallback_used: baselineFallbackUsed,
       baseline_source_season: baselineSets[0]?.season ?? season, transition_rows_used: transitionRowsUsed, recent_kpi_weeks: kpiRows.length,
       recent_interval_weeks: recentWeekKeys.size, volatility, store: storeResult.data,
@@ -1287,7 +1296,9 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     const deletionProtectedGroups = new Set((structuralChanges ?? []).filter((change) => change.change_type === "removed").map((change) => groupKey(change.day_of_week, change.role)));
     editedPlanPreserved = fixedShifts.length > 0 || deletionProtectedGroups.size > 0;
 
-    const suggestedShifts = buildSuggestedShifts(plan.id, rawIntervals, hours, settings, fixedShifts);
+    const suggestedShifts = fixedShifts.length
+      ? buildSuggestedShifts(plan.id, rawIntervals, hours, settings, fixedShifts)
+      : generatedShifts.map((shift) => ({ ...shift, week_plan_id: plan.id }));
     let replacedSystemShifts = 0;
     let addedSystemShifts = 0;
     for (let day = 0; day < 7; day += 1) {

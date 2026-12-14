@@ -657,3 +657,24 @@ button.status-pill{border:0;cursor:pointer;font:inherit;font-size:.71rem;font-we
 .receipt-camera:focus-within{outline:2px solid currentColor;outline-offset:3px}
 .photo-pickers{justify-content:flex-start;flex-wrap:wrap}
 .photo-pickers label:has(input:disabled){opacity:.55;cursor:default}
+.labor-summary-grid strong .labor-generated-splh,
+.labor-day-metrics strong .labor-generated-splh {
+  display: inline-block;
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 600;
+}
+.labor-deleted-shifts { border-color: #e9c8c3; }
+.labor-day-deletions { padding: .85rem 1.35rem; border-top: 1px solid #e9c8c3; }
+.labor-deleted-shifts summary { display: flex; align-items: center; gap: .45rem; cursor: pointer; }
+.labor-deleted-shifts summary::before { content: "▸"; }
+.labor-deleted-shifts[open] summary::before { content: "▾"; }
+.labor-deleted-shifts h3, .labor-deleted-shifts summary, .labor-deleted-shifts article > svg, .labor-tab-deletions { color: #9d332b; }
+.day-tabs button.active .labor-tab-deletions { color: #ffd2ca; }
+.labor-deleted-shifts summary, .labor-tab-deletions { font-weight: 750; }
+.labor-deleted-shifts h3 { margin: 0; font-size: .88rem; }
+.labor-deleted-shifts > div { display: grid; gap: .45rem; margin-top: .6rem; }
+.labor-deleted-shifts article { display: flex; gap: .55rem; align-items: flex-start; padding: .55rem .65rem; background: #fff5f4; border-radius: .45rem; }
+.labor-deleted-shifts article > div { display: grid; gap: .15rem; }
+.labor-deleted-shifts article strong { text-transform: capitalize; font-size: .82rem; }
+.labor-deleted-shifts article small { color: var(--muted); font-size: .73rem; }
