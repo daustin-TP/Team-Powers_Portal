@@ -6,9 +6,9 @@ import type { Profile } from "../types";
 import { addDays, currentCycle, sections, type Entry } from "../../supabase/functions/payroll/model";
 
 type Store={id:string;name:string};
-type Submission={id:string;store_id:string;store_name:string;entries:Entry[];confirmed_sections:string[];status:string;review_note:string;submitted_at:string|null};
+type Submission={id:string;store_id:string;store_name:string;entries:Entry[];confirmed_sections:string[];status:string;review_note:string;submitted_at:string|null;updated_at:string};
 type TimeOff={id:string;requester_id:string;requester_name:string;requester_role:string;store_id:string|null;kind:string;start_date:string;end_date:string;hours:number;status:string;review_note:string;note:string;can_review:boolean;member_id:string|null;day_portion:string|null;source_request_id?:string};
-type Data={cycle:{status:string};stores:Store[];submissions:Submission[];requests:TimeOff[];approved_leave:{store_id:string;entry:Entry}[];emails:{id:string;kind:string;recipient:string;status:string;last_error:string|null}[];email_ready:boolean;preview:string};
+type Data={cycle:{status:string};stores:Store[];submissions:Submission[];requests:TimeOff[];approved_leave:{store_id:string;entry:Entry}[];emails:{id:string;kind:string;recipient:string;status:string;last_error:string|null}[];email_ready:boolean;preview:string;can_correct?:boolean};
 type AutoSaveSnapshot={due_date:string;action:"save";store_id:string;entries:Entry[];confirmed_sections:string[];status:"draft"};
 type AutoSaveState="idle"|"pending"|"saving"|"saved"|"error";
 const blank=(section:string,_due=""):Entry=>({section,type:sections.find(s=>s.key===section)!.types[0],employee:"",employee_id:"",effective_date:"",end_date:"",day_portion:"Full day",leave_kind:"",position:"",new_position:"",new_name:"",new_address:"",amount:"",hours:"",acknowledged:false,details:"",attachment_path:"",attachment_name:"",attachment_type:"",source_request_id:""});
@@ -16,6 +16,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
   const [due,setDue]=useState(currentCycle),[store,setStore]=useState(""),[data,setData]=useState<Data|null>(null);
   const [entries,setEntries]=useState<Entry[]>([]),[confirmed,setConfirmed]=useState<string[]>([]),[dirty,setDirty]=useState(false);
   const [noChanges,setNoChanges]=useState(false);
+  const [correcting,setCorrecting]=useState(false);
   const [autoSaveState,setAutoSaveState]=useState<AutoSaveState>("idle");
   const [tab,setTab]=useState("submission"),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[message,setMessage]=useState(""),[review,setReview]=useState("");
   const [leave,setLeave]=useState({kind:"PTO",start_date:"",end_date:"",hours:"",note:""});
@@ -28,6 +29,8 @@ export default function PayrollCenter({profile}:{profile:Profile}){
   const approvedLeave=(data?.approved_leave??[]).filter(item=>item.store_id===store).map(item=>item.entry);
   const hasChanges=entries.length>0||approvedLeave.length>0;
   const locked=data?.cycle.status==="approved" || ["submitted","approved"].includes(selected?.status??"");
+  const canCorrect=admin && data?.can_correct && data.cycle.status==="open" && Boolean(selected && ["submitted","approved"].includes(selected.status) && selected.entries.some(entry=>!entry.source_request_id));
+  const reviewEditing=Boolean(canCorrect && correcting);
   async function call(body:Record<string,unknown>){
     if(!supabase)throw Error("Payroll requires a signed-in live account.");
     const {data,error}=await supabase.functions.invoke("payroll",{body:{due_date:due,...body}});
@@ -62,6 +65,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
     setConfirmed(migratedConfirmed);
     setNoChanges(Boolean(selected&&!savedEntries.length&&!approvedLeave.length&&requiredSectionKeys.every(key=>migratedConfirmed.includes(key))));
     setReview(selected?.review_note??"");
+    setCorrecting(false);
     setDirty(false);
     setAutoSaveState("idle");
   },[store,data,due]);
@@ -155,7 +159,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
     const notesRequired=["Additional Hours","Shift Coverage Bonus","Additional Payroll Update"].includes(entry.type);
     return <>
       <div className="payroll-fields">
-        <label>Update type<select value={entry.type} onChange={e=>changeType(index,e.target.value)}>{sections.find(s=>s.key===entry.section)!.types.map(t=><option key={t}>{t}</option>)}</select></label>
+        <label>Update type<select disabled={reviewEditing} value={entry.type} onChange={e=>changeType(index,e.target.value)}>{sections.find(s=>s.key===entry.section)!.types.map(t=><option key={t}>{t}</option>)}</select></label>
         <label>Team member name <small>{descriptionRequired?"Optional when the update applies to the store or payroll generally":"Exactly as shown in payroll"}</small><input value={entry.employee} onChange={e=>update(index,"employee",e.target.value)}/></label>
         {entry.type==="PTO / Vacation"&&<><label>Leave type<select required value={entry.leave_kind??""} onChange={e=>update(index,"leave_kind",e.target.value)}><option value="">Choose PTO or Vacation</option><option>PTO</option><option>Vacation</option></select></label><label>First day taken off<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>Last day taken off<input type="date" min={entry.effective_date} value={entry.end_date} onChange={e=>update(index,"end_date",e.target.value)}/></label><label>Time used<select value={entry.day_portion} onChange={e=>update(index,"day_portion",e.target.value)}><option>Full day</option><option>Half day</option></select></label></>}
         {entry.type==="Position Change / Promotion"&&<><label>New position<input value={entry.new_position} onChange={e=>update(index,"new_position",e.target.value)}/></label><label>Effective date<input type="date" value={entry.effective_date} onChange={e=>update(index,"effective_date",e.target.value)}/></label><label>New hourly rate ($)<input type="number" min="0" step=".01" value={entry.amount} onChange={e=>update(index,"amount",e.target.value)}/></label></>}
@@ -170,9 +174,9 @@ export default function PayrollCenter({profile}:{profile:Profile}){
       </div>
       {entry.type==="Legal Name Change"&&<label className="check-row payroll-attestation"><input type="checkbox" checked={entry.acknowledged} onChange={e=>update(index,"acknowledged",e.target.checked)}/><span>Legal paperwork was emailed, including the new Social Security card with the updated name.</span></label>}
       {entry.type==="Direct Deposit Update"&&<><div className="payroll-security-note"><strong>Do not enter bank account or routing information here.</strong><span>Send the new direct-deposit information through the approved secure email process.</span></div><label className="check-row payroll-attestation"><input type="checkbox" checked={entry.acknowledged} onChange={e=>update(index,"acknowledged",e.target.checked)}/><span>New direct-deposit information was emailed securely.</span></label></>}
-      {entry.type==="Partners Foundation Payroll Deduction"&&<div className="payroll-attachment"><PhotoPickers allowPdf libraryLabel={busy ? "Uploading…" : "Choose a form or photo"} cameraLabel="Take a form photo" disabled={busy} onFiles={files => void uploadAttachment(index, files[0])}/>{entry.attachment_name&&<span><strong>{entry.attachment_name}</strong><button type="button" className="link-button" onClick={()=>void openAttachment(entry)}>View</button><button type="button" className="link-button danger-text" onClick={()=>{update(index,"attachment_path","");update(index,"attachment_name","");update(index,"attachment_type","");}}>Remove</button></span>}</div>}
+      {entry.type==="Partners Foundation Payroll Deduction"&&<div className="payroll-attachment">{!reviewEditing&&<PhotoPickers allowPdf libraryLabel={busy ? "Uploading…" : "Choose a form or photo"} cameraLabel="Take a form photo" disabled={busy} onFiles={files => void uploadAttachment(index, files[0])}/>}{entry.attachment_name&&<span><strong>{entry.attachment_name}</strong><button type="button" className="link-button" onClick={()=>void openAttachment(entry)}>View</button>{!reviewEditing&&<button type="button" className="link-button danger-text" onClick={()=>{update(index,"attachment_path","");update(index,"attachment_name","");update(index,"attachment_type","");}}>Remove</button>}</span>}</div>}
       <label>{descriptionRequired?"Description (required)":notesRequired?"Notes / reason (required)":"Notes (optional)"}<textarea maxLength={2000} value={entry.details} onChange={e=>update(index,"details",e.target.value)} placeholder={descriptionRequired?"Describe the miscellaneous payroll addition or correction.":notesRequired?"Explain why this payroll adjustment is needed.":"Add any helpful details for payroll."}/></label>
-      {entry.type==="Pay Rate Change"&&<button type="button" className="button secondary" onClick={()=>{setEntries(es=>[...es,{...entry,position:"",amount:"",details:"",attachment_path:"",attachment_name:"",attachment_type:""}]);setDirty(true);}}>Add another position for this team member</button>}
+      {entry.type==="Pay Rate Change"&&!reviewEditing&&<button type="button" className="button secondary" onClick={()=>{setEntries(es=>[...es,{...entry,position:"",amount:"",details:"",attachment_path:"",attachment_name:"",attachment_type:""}]);setDirty(true);}}>Add another position for this team member</button>}
     </>;
   }
   function toggleNoChanges(checked:boolean){
@@ -202,7 +206,7 @@ export default function PayrollCenter({profile}:{profile:Profile}){
     {message&&<p className="inline-message" role="status">{message}</p>}
     {loading?<p>Loading payroll…</p>:data&&<>
       {!data.email_ready&&<p className="inline-message">Email delivery is not connected yet. Submissions and requests are saved, but reminders and approved payroll emails cannot be delivered until the sender is configured.</p>}
-      <div className="payroll-tabs" role="tablist" aria-label="Payroll area">{[["submission","Store submission"],["review","Review & cycle status"]].map(([id,label])=><button role="tab" aria-selected={tab===id} className={`button ${tab===id?"primary":"secondary"}`} key={id} onClick={()=>setTab(id)}>{label}</button>)}</div>
+      <div className="payroll-tabs" role="tablist" aria-label="Payroll area">{[["submission","Store submission"],["review","Review & cycle status"]].map(([id,label])=><button role="tab" aria-selected={tab===id} className={`button ${tab===id?"primary":"secondary"}`} key={id} disabled={busy} onClick={()=>{if(id!==tab&&(!reviewEditing||leaveDraft())){if(reviewEditing)void load();setTab(id);}}}>{label}</button>)}</div>
       {tab==="submission"&&<section className="panel payroll-form">
         <label>Store<select value={store} disabled={busy} onChange={e=>{if(leaveDraft())setStore(e.target.value);}}>{data.stores.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>
         {!data.stores.length?<p>No store is assigned to this account. An admin can assign stores in Team access.</p>:<>
@@ -210,7 +214,13 @@ export default function PayrollCenter({profile}:{profile:Profile}){
           {selected?.submitted_at&&<p>Submitted {new Date(selected.submitted_at).toLocaleString("en-US",{timeZone:"America/Chicago"})} Central</p>}
           {selected?.review_note&&<p className="inline-message">Review note: {selected.review_note}</p>}
           <p>Confirm every section, even when there are no changes. For direct deposit, record that the secure update was completed; do not enter bank account or routing numbers here.</p>
-          {visibleSections.map(section=><fieldset key={section.key} disabled={locked||busy}>
+          {canCorrect&&selected&&<div className="button-row">
+            {reviewEditing ? <>
+              <button type="button" className="button primary" disabled={busy||!dirty} onClick={()=>void mutate({action:"correct_submission",submission_id:selected.id,expected_updated_at:selected.updated_at,entries},"Corrections saved. The submission is still in payroll review.")}>Save review corrections</button>
+              <button type="button" className="button secondary" disabled={busy} onClick={()=>{if(leaveDraft())void load();}}>Cancel edits</button>
+            </> : <button type="button" className="button secondary" disabled={busy} onClick={()=>setCorrecting(true)}>Edit submitted entries</button>}
+          </div>}
+          {visibleSections.map(section=><fieldset key={section.key} disabled={(locked&&!reviewEditing)||busy}>
             <legend>{section.title}</legend>
             {section.key==="recognition"&&<div className="payroll-security-note"><strong>Management bonus reminder</strong><span>All bonuses are reviewed before submission. Enter bonuses here only as a reminder to payroll when they are due. For OA or Food Safety bonuses, include the Manager in Charge at the time of the evaluation.</span></div>}
             {section.key==="pay"&&approvedLeave.length>0&&<div className="payroll-entry"><h3>Approved leave included automatically</h3>
@@ -218,13 +228,13 @@ export default function PayrollCenter({profile}:{profile:Profile}){
             </div>}
             {entries.map((entry,index)=>entry.section!==section.key?null:<div className="payroll-entry" key={index}>
               {entryFields(entry,index)}
-              <button type="button" className="button secondary" onClick={()=>{setEntries(es=>es.filter((_,i)=>i!==index));setDirty(true);}}>Remove entry</button>
+              {!reviewEditing&&<button type="button" className="button secondary" onClick={()=>{setEntries(es=>es.filter((_,i)=>i!==index));setDirty(true);}}>Remove entry</button>}
             </div>)}
-            <button className="button secondary" onClick={()=>{setNoChanges(false);setEntries(es=>[...es,blank(section.key,due)]);setDirty(true);}}>Add entry</button>
-            <label className="check-row"><input type="checkbox" checked={confirmed.includes(section.key)} onChange={e=>{setConfirmed(c=>e.target.checked?[...c,section.key]:c.filter(k=>k!==section.key));setDirty(true);}}/><span>I reviewed this section; all changes are entered, or there are no changes.</span></label>
+            {!reviewEditing&&<button className="button secondary" onClick={()=>{setNoChanges(false);setEntries(es=>[...es,blank(section.key,due)]);setDirty(true);}}>Add entry</button>}
+            <label className="check-row"><input type="checkbox" disabled={reviewEditing} checked={confirmed.includes(section.key)} onChange={e=>{setConfirmed(c=>e.target.checked?[...c,section.key]:c.filter(k=>k!==section.key));setDirty(true);}}/><span>I reviewed this section; all changes are entered, or there are no changes.</span></label>
           </fieldset>)}
           {!locked&&<div className="payroll-submit-row"><label className={`check-row payroll-no-changes ${noChanges?"selected":""}`}><input type="checkbox" checked={noChanges} disabled={busy||hasChanges} onChange={e=>toggleNoChanges(e.target.checked)}/><span><strong>No Payroll Changes this Period.</strong><small>{hasChanges?"This payroll includes updates or approved leave.":"Checking this confirms every payroll section has been reviewed."}</small></span></label><div className="button-row"><button className="button secondary" disabled={busy} onClick={()=>void mutate({action:"save",store_id:store,entries,confirmed_sections:leadership?confirmed:[...new Set([...confirmed,"recognition"])],status:"draft"},"Draft saved.")}>Save draft</button><button className="button primary" disabled={busy||requiredSectionKeys.some(key=>!confirmed.includes(key))||(!hasChanges&&!noChanges)} onClick={submitPayroll}>Submit payroll</button></div></div>}
-          {admin&&data.cycle.status==="open"&&["submitted","approved"].includes(selected?.status??"")&&<div className="payroll-review"><label>Review / correction note<textarea value={review} onChange={e=>setReview(e.target.value)}/></label><div className="button-row"><button className="button secondary" disabled={busy||!review.trim()} onClick={()=>void mutate({action:"review",store_id:store,status:"returned",review_note:review},"Returned to the GM for correction.")}>Return for correction</button><button className="button primary" disabled={busy||selected?.status==="approved"} onClick={()=>void mutate({action:"review",store_id:store,status:"approved",review_note:review},"Store approved. The cycle email waits for final approval.")}>Approve store</button></div></div>}
+          {admin&&!reviewEditing&&data.cycle.status==="open"&&["submitted","approved"].includes(selected?.status??"")&&<div className="payroll-review"><label>Review / correction note<textarea value={review} onChange={e=>setReview(e.target.value)}/></label><div className="button-row"><button className="button secondary" disabled={busy||!review.trim()} onClick={()=>void mutate({action:"review",store_id:store,status:"returned",review_note:review},"Returned to the GM for correction.")}>Return for correction</button><button className="button primary" disabled={busy||selected?.status==="approved"} onClick={()=>void mutate({action:"review",store_id:store,status:"approved",review_note:review},"Store approved. The cycle email waits for final approval.")}>Approve store</button></div></div>}
         </>}
       </section>}
       {tab==="review"&&<section className="panel payroll-form"><h2>Cycle {data.cycle.status}</h2><p>{counts.submitted} of {data.stores.length} stores submitted · {counts.approved} individually approved</p>

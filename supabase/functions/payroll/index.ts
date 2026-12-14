@@ -123,6 +123,8 @@ export async function handlePayroll(req: Request) {
       return json({ok:true,requests:(requests.data??[]).filter(canSeeCalendarRequest).map(({id,requester_name,store_id,kind,start_date,end_date,status,day_portion,unavailable_start,unavailable_end,hours}:any)=>({id,requester_name,store_id,kind,start_date,end_date,status,day_portion,unavailable_start,unavailable_end,hours}))});
     }
     if(!validCycle(body.due_date??""))return json({error:"Choose a valid payroll Monday."},400);
+    const canCorrect = p.role === "admin" && body.due_date >= "2026-12-28"
+      && new Intl.DateTimeFormat("en-CA",{timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()) >= "2026-12-21";
     if(body.action==="email_health"){
       if(p.role!=="admin")return json({error:"Only administrators can check the email connection."},403);
       if(!email)return json({error:"The email sender secrets are incomplete."},400);
@@ -182,6 +184,15 @@ export async function handlePayroll(req: Request) {
       const signed=await db.storage.from("payroll-attachments").createSignedUrl(path,900,{download:false});check(signed);
       return json({ok:true,signed_url:signed.data.signedUrl});
     }
+    if(body.action==="correct_submission"){
+      if(!canCorrect)return json({error:"Review corrections are available to admins from the December 28 payroll cycle."},403);
+      if(typeof body.submission_id!=="string" || !/^[0-9a-f-]{36}$/i.test(body.submission_id) || typeof body.expected_updated_at!=="string")
+        return json({error:"Refresh payroll before saving corrections."},400);
+      const corrected=validateEntries(body.entries,true,body.due_date,p.role);
+      const result=await db.rpc("payroll_correct_submission",{actor:p.id,submission_id:body.submission_id,payroll_due:body.due_date,expected_updated_at:body.expected_updated_at,corrected_entries:corrected});
+      if(result.error)return json({error:result.error.message},result.error.code==="PT409"?409:400);
+      return json({ok:true});
+    }
     if(body.action!=="load"){
       if(!["save","review","approve_cycle","time_off","time_off_review"].includes(body.action))return json({error:"Unknown action"},400);
       if(body.action==="save"){
@@ -225,7 +236,7 @@ export async function handlePayroll(req: Request) {
       if (!storeId || !ids.has(storeId)) return [];
       return group.entries.filter(entry => entry.source_request_id).map(entry => ({ store_id: storeId, entry }));
     });
-    return json({ok:true,cycle,stores,submissions:(su.data??[]).filter(s=>ids.has(s.store_id)),approved_leave,requests:(tr.data??[]).filter(canSeeRequest).map(r=>({...r,can_review:canReviewRequest(r)})),emails:out.data,email_ready:emailReady,
+    return json({ok:true,cycle,stores,submissions:(su.data??[]).filter(s=>ids.has(s.store_id)),approved_leave,requests:(tr.data??[]).filter(canSeeRequest).map(r=>({...r,can_review:canReviewRequest(r)})),emails:out.data,email_ready:emailReady,can_correct:canCorrect,
       preview:p.role==="admin"?emailBody(body.due_date,snapshot):null});
   }catch(error){
     return json({error:error instanceof Error?error.message:"Payroll request failed."},400);
