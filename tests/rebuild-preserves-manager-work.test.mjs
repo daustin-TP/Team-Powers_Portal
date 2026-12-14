@@ -13,7 +13,7 @@ const context = {
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, context);
-const { buildSuggestedShifts } = context.exports;
+const { buildSuggestedShifts, consolidateShortShifts } = context.exports;
 const clock = (minute) => `${String(Math.floor(minute / 60) % 24).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}:00`;
 const minute = (time) => {
   const [hour, part] = time.slice(0, 5).split(':').map(Number);
@@ -21,6 +21,27 @@ const minute = (time) => {
   return value < 540 ? value + 1440 : value;
 };
 const covers = (shift, at) => minute(shift.start_time) <= at && at < minute(shift.end_time);
+
+test('extends a short shift to save an hour while keeping the required coverage', () => {
+  const shifts = [
+    { role: 'insider', start_time: '12:00', end_time: '15:00' },
+    { role: 'insider', start_time: '14:00', end_time: '17:00' },
+  ];
+  const points = Array.from({ length: 20 }, (_, i) => ({ minute: 12 * 60 + i * 15, need: 1 }));
+  const result = consolidateShortShifts(shifts, points, 600, 1320, 180, 540);
+  assert.deepEqual(Array.from(result, (shift) => [shift.start_time, shift.end_time]), [['12:00:00', '17:00:00']]);
+  points.find((point) => point.minute === 14 * 60).need = 2;
+  assert.equal(consolidateShortShifts(shifts, points, 600, 1320, 180, 540).length, 2);
+});
+
+test('preserves the driver closing assignment and respects the maximum shift length', () => {
+  const shifts = [
+    { role: 'driver', start_time: '17:00', end_time: '20:00' },
+    { role: 'driver', start_time: '19:00', end_time: '22:00' },
+  ];
+  assert.equal(consolidateShortShifts(shifts, [], 600, 1320, 180, 360).length, 2);
+  assert.equal(consolidateShortShifts(shifts, [], 600, 1380, 180, 240).length, 2);
+});
 
 test('rebuild treats a manager-added insider shift as fixed coverage and fills only the remaining gaps', () => {
   const intervals = [];

@@ -396,6 +396,62 @@ function remainingCoverageNeed(
   }));
 }
 
+// Each merge saves the overlap of two shifts. Accept it only when the
+// remaining shifts still cover every required quarter-hour in that overlap.
+export function consolidateShortShifts(
+  shifts: SuggestedShift[],
+  points: Array<{ minute: number; need: number }>,
+  windowStart: number,
+  windowEnd: number,
+  minimum: number,
+  maximum: number,
+) {
+  const drafts = shifts.map((shift) => {
+    const start = businessMinute(shift.start_time, windowStart);
+    const end = businessMinute(shift.end_time, windowStart);
+    return { shift, start, end };
+  });
+  while (drafts.length > 1) {
+    let best: { first: number; second: number; start: number; end: number; savings: number } | undefined;
+    const coverage = points.map(({ minute, need }) => ({
+      minute,
+      spare: drafts.filter((shift) => shift.start <= minute && minute < shift.end).length - need,
+    }));
+    for (let first = 0; first < drafts.length - 1; first += 1) {
+      const left = drafts[first];
+      for (let second = first + 1; second < drafts.length; second += 1) {
+        const right = drafts[second];
+        if (Math.min(left.end - left.start, right.end - right.start) > minimum) continue;
+        const start = Math.min(left.start, right.start);
+        const end = Math.max(left.end, right.end);
+        if (end - start > maximum || start < windowStart || end > windowEnd) continue;
+        // Keep the driver openers and closers selected by the existing rules.
+        if (left.shift.role === "driver" && (start === windowStart || end === windowEnd)) continue;
+        const overlapStart = Math.max(left.start, right.start);
+        const overlapEnd = Math.min(left.end, right.end);
+        const savings = overlapEnd - overlapStart;
+        if (savings <= (best?.savings ?? 0)) continue;
+        if (coverage.some(({ minute, spare }) => minute >= overlapStart && minute < overlapEnd && spare < 1)) continue;
+        best = { first, second, start, end, savings };
+      }
+    }
+    if (!best) break;
+    const { first, second, start, end } = best;
+    drafts[first] = {
+      start,
+      end,
+      shift: {
+        ...drafts[first].shift,
+        start_time: clockTime(start),
+        end_time: clockTime(end),
+        notes: "Short shifts consolidated · required coverage preserved",
+      },
+    };
+    drafts.splice(second, 1);
+  }
+  return drafts.sort((left, right) => left.start - right.start || left.end - right.end).map(({ shift }) => shift);
+}
+
 function optimizeDriverShifts(
   shifts: SuggestedShift[],
   points: Array<{ minute: number; need: number }>,
@@ -658,6 +714,7 @@ export function buildSuggestedShifts(
   hours: Map<number, { open: string; close: string }>,
   settings: ForecastSettings,
   fixedShifts: FixedShiftCoverage[] = [],
+  consolidate = false,
 ) {
   const minimum = Math.max(180, (Number(settings.minimum_shift_hours) || 3) * 60);
   const maximum = Math.max(minimum, (Number(settings.max_shift_hours) || 9) * 60);
@@ -705,6 +762,9 @@ export function buildSuggestedShifts(
       let roleShifts = buildCoverageShifts(planId, day, role, points, windowStart, windowEnd, minimum, roleMaximum, role === "insider" ? "Oven demand coverage · rounded down except near-threshold mornings" : "Delivery demand coverage");
       if (role === "insider" && roleShifts.length) roleShifts = optimizeInsiderClosingShifts(roleShifts, points, openMinute, windowStart, minimum, maximum);
       if (role === "driver" && roleShifts.length) roleShifts = optimizeDriverShifts(roleShifts, points, openMinute, windowStart, windowEnd, maximum, Boolean(settings.opening_driver_through_rush));
+      if (consolidate) {
+        roleShifts = consolidateShortShifts(roleShifts, points, windowStart, windowEnd, minimum, Math.max(minimum, roleMaximum));
+      }
       if (role === "driver" && settings.late_driver_rule === "second_closer") roleShifts.forEach((shift) => { if (shift.end_time === clockTime(windowEnd)) shift.notes = "Second closing driver coverage"; });
       shifts.push(...roleShifts);
     }
@@ -1211,7 +1271,9 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     low_sales: round(daily.reduce((sum, row) => sum + row.low_sales, 0)),
     high_sales: round(daily.reduce((sum, row) => sum + row.high_sales, 0)),
   };
-  const generatedShifts = buildSuggestedShifts("", rawIntervals, hours, settings);
+  // Keep the December holiday schedules on the existing staffing rules.
+  const consolidateShifts = weekStart >= "2027-01-04";
+  const generatedShifts = buildSuggestedShifts("", rawIntervals, hours, settings, [], consolidateShifts);
   const generatedSchedule = daily.map((day) => ({
     projected_sales: day.projected_sales,
     hours: generatedShifts.filter((shift) => shift.day_of_week === day.day_of_week).reduce((sum, shift) => {
@@ -1297,7 +1359,7 @@ async function generateForecast(admin: ReturnType<typeof createClient>, userId: 
     editedPlanPreserved = fixedShifts.length > 0 || deletionProtectedGroups.size > 0;
 
     const suggestedShifts = fixedShifts.length
-      ? buildSuggestedShifts(plan.id, rawIntervals, hours, settings, fixedShifts)
+      ? buildSuggestedShifts(plan.id, rawIntervals, hours, settings, fixedShifts, consolidateShifts)
       : generatedShifts.map((shift) => ({ ...shift, week_plan_id: plan.id }));
     let replacedSystemShifts = 0;
     let addedSystemShifts = 0;
