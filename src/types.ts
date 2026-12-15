@@ -18,6 +18,7 @@ export type PortalSection =
   | "kpi"
   | "labor"
   | "calendar"
+  | "interviews"
   | "supervisor-dashboard"
   | "visit-log"
   | "hr"

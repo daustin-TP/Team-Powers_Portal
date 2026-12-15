@@ -14,6 +14,8 @@ export default function Login() {
     setMessage("");
     const visitLink = new URLSearchParams(window.location.search).get("visit_log");
     if (visitLink) window.sessionStorage.setItem("dashos:visit-link", visitLink);
+    const interviewLink = new URLSearchParams(window.location.search).get("interview");
+    if (interviewLink) window.sessionStorage.setItem("dashos:interview-link", interviewLink);
     if (new URLSearchParams(window.location.search).get("evaluations") === "promotions") window.sessionStorage.setItem("dashos:promotion-link", "1");
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",

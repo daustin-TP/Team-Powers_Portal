@@ -48,6 +48,7 @@ import HumanResources from "./components/HumanResources";
 import PayrollCenter from "./components/PayrollCenter";
 import PeriodBonuses from "./components/PeriodBonuses";
 import OperationsCalendar from "./components/OperationsCalendar";
+import Interviews from "./components/Interviews";
 import SupervisorVisitLog from "./components/SupervisorVisitLog";
 import AreaSupervisorDashboard from "./components/AreaSupervisorDashboard";
 import TeamEvaluations from "./components/TeamEvaluations";
@@ -64,6 +65,7 @@ const navigation: {
   { id: "period-bonuses", label: "Period Bonuses", icon: Target, roles: ["manager", "supervisor", "admin"] },
   { id: "labor", label: "Smart Scheduler", icon: CalendarClock, roles: ["manager", "supervisor", "admin"] },
   { id: "calendar", label: "Team Calendar", icon: CalendarDays },
+  { id: "interviews", label: "Interviews", icon: ClipboardCheck, roles: ["manager", "supervisor", "admin"] },
   { id: "supervisor-dashboard", label: "Area Supervisor Dashboard", icon: ClipboardCheck, roles: ["supervisor", "admin"] },
   { id: "receipts", label: "Company Credit Charges", icon: Receipt, roles: ["supervisor", "admin"] },
   { id: "hr", label: "HR Action Logs", icon: ShieldAlert, roles: ["manager", "supervisor", "admin"] },
@@ -137,6 +139,10 @@ export default function App() {
     return link && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(link) ? link : null;
   });
   const [linkedPromotions] = useState(() => new URLSearchParams(window.location.search).get("evaluations") === "promotions" || window.sessionStorage.getItem("dashos:promotion-link") === "1");
+  const [linkedInterview,setLinkedInterview] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get("interview") ?? window.sessionStorage.getItem("dashos:interview-link");
+    return id && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [recentSections, setRecentSections] = useState<PortalSection[]>([]);
   const [requestBadges, setRequestBadges] = useState<RequestBadges>({});
@@ -320,16 +326,19 @@ export default function App() {
     }
     window.sessionStorage.removeItem("dashos:visit-link");
     window.sessionStorage.removeItem("dashos:promotion-link");
+    window.sessionStorage.removeItem("dashos:interview-link");
     if (linkedVisitId && ["supervisor", "admin"].includes(profile.role)) setSection("supervisor-dashboard");
     if (linkedPromotions && ["supervisor", "admin"].includes(profile.role)) setSection("evaluations");
+    if (linkedInterview && visibleNavigation.some(({id})=>id==="interviews")) setSection("interviews");
     if (new URLSearchParams(window.location.search).has("calendar_connection") && ["supervisor", "admin"].includes(profile.role)) setSection("calendar");
-  }, [profile, visibleNavigation, linkedVisitId, linkedPromotions]);
+  }, [profile, visibleNavigation, linkedVisitId, linkedPromotions, linkedInterview]);
 
   const signOut = async () => {
     authRequestId.current += 1;
     if (supabase) await supabase.auth.signOut();
     restoredProfileId.current = null;
     setSection("home");
+    setLinkedInterview(null);
     setRecentSections([]);
     setProfile(null);
     setMemberAccess(null);
@@ -369,7 +378,8 @@ export default function App() {
     );
   }
 
-  const selectSection = (next: PortalSection) => {
+  const selectSection = (next: PortalSection, interviewId: string | null = null) => {
+    if (next === "interviews") setLinkedInterview(interviewId);
     setSection(next);
     setMenuOpen(false);
     if (next !== "home") {
@@ -383,6 +393,9 @@ export default function App() {
       });
     }
   };
+  const selectInterview = (id: string) => {
+    selectSection("interviews", id);
+  };
 
   const content = {
     home: <Dashboard profile={profile} onNavigate={selectSection} availableSections={visibleNavigation.map((item) => item.id)} recentSections={recentSections} />,
@@ -390,7 +403,8 @@ export default function App() {
     "period-bonuses": <PeriodBonuses key={profile.id} profile={profile} />,
     kpi: <KPITracker profile={profile} />,
     labor: <LaborManagement profile={profile} />,
-    calendar: <OperationsCalendar profile={profile} onOpenVisitLog={(scheduleId)=>{window.sessionStorage.setItem('dashos:visit-schedule',scheduleId);window.sessionStorage.setItem('dashos:supervisor-workspace-view','visits');selectSection('supervisor-dashboard');}} />,
+    calendar: <OperationsCalendar profile={profile} onOpenInterview={selectInterview} onOpenVisitLog={(scheduleId)=>{window.sessionStorage.setItem('dashos:visit-schedule',scheduleId);window.sessionStorage.setItem('dashos:supervisor-workspace-view','visits');selectSection('supervisor-dashboard');}} />,
+    interviews: <Interviews key={linkedInterview??"list"} profile={profile} initialId={linkedInterview} />,
     "supervisor-dashboard": <AreaSupervisorDashboard profile={profile} initialVisitId={linkedVisitId} />,
     "visit-log": <SupervisorVisitLog profile={profile} initialScheduleId={window.sessionStorage.getItem('dashos:visit-schedule')} />,
     hr: <HumanResources profile={profile} />,

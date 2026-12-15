@@ -1,0 +1,26 @@
+.interviews-page .interview-form { display: grid; gap: 1rem; }
+.interviews-page .interview-form h2,.interviews-page .interview-form h3 { margin: 0; }
+.interview-form p { margin: .25rem 0; }
+.interview-form label:not(.check-row) { display: grid; gap: .35rem; align-content: start; }
+.interview-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,230px),1fr)); gap: .85rem; }
+.interview-record-heading,.interview-guide-title,.interview-actions { display: flex; justify-content: space-between; align-items: start; gap: .65rem 1rem; flex-wrap: wrap; }
+.interview-back { justify-self: start; }
+.interview-guide { display: grid; gap: .8rem; }
+.interview-guide-title { padding: 1rem; border-radius: 10px; background: #0b2039; color: white; align-items: center; }
+.interview-guide-title h3 { color: white; }
+.interview-guide-title span { color: #b7ddfd; font-size: .82rem; }
+.interview-guide fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
+.interview-guide details,.interview-history,.interview-change,.interview-paper { padding: .75rem 1rem; border: 1px solid #d2dfeb; border-radius: 9px; }
+.interview-guide details + details { margin-top: .7rem; }
+.interview-guide summary,.interview-history summary { font-weight: 750; padding: .2rem 0; cursor: pointer; }
+.interview-guide details > :not(summary),.interview-change > :not(:first-child),.interview-paper > :not(h3) { margin-top: .65rem; }
+.interview-list { margin: 0; padding: 0; list-style: none; display: grid; gap: .45rem; }
+.interview-list button { width: 100%; text-align: left; border: 1px solid #d2dfeb; border-radius: 9px; padding: .75rem 1rem; background: #f4f9fd; color: inherit; display: grid; gap: .2rem; cursor: pointer; }
+.interview-list button:hover { background: #e8f4fd; }
+.interview-history article { border-top: 1px solid #d2dfeb; margin-top: .5rem; padding-top: .5rem; }
+.interview-paper button { overflow-wrap: anywhere; }
+@media(max-width:600px) {
+  .interviews-page .button,.interview-guide summary,.interview-history summary { min-height: 44px; }
+  .interviews-page :is(input:not([type=checkbox]),select,textarea) { font-size: 16px; min-height: 44px; }
+  .interview-guide details,.interview-history,.interview-change,.interview-paper { padding-inline: .65rem; }
+}
