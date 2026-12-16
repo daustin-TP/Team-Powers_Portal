@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { MailPlus, MoreHorizontal, Plus, Search, ShieldCheck, UserCheck, UserX } from "lucide-react";
+import { MailPlus, MoreHorizontal, Plus, Search, ShieldCheck, Trash2, UserCheck, UserX } from "lucide-react";
 import type { Profile, Role } from "../types";
 import { supabase } from "../lib/supabase";
 
@@ -24,6 +24,7 @@ export default function Team({ currentProfile }: { currentProfile: Profile }) {
   const [location, setLocation] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [removingInvite, setRemovingInvite] = useState<string | null>(null);
   const [nameSaving, setNameSaving] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -184,6 +185,23 @@ export default function Team({ currentProfile }: { currentProfile: Profile }) {
     setSaving(false);
   };
 
+  const removePendingInvite = async (invitation: Invitation) => {
+    if (!supabase || removingInvite || currentProfile.role !== "admin" || invitation.role !== "manager") return;
+    if (!window.confirm(`Remove the pending Manager invitation for ${invitation.fullName} (${invitation.email})?`)) return;
+    setRemovingInvite(invitation.id);
+    setMessage("");
+    try {
+      const { data, error } = await supabase.rpc("remove_pending_manager_invite", { invite_id: invitation.id });
+      await loadDirectory();
+      if (error) throw error;
+      setMessage(data ? `Removed the pending invitation for ${invitation.fullName}.` : "This invitation had already been removed.");
+    } catch (error) {
+      setMessage((error as { message: string }).message);
+    } finally {
+      setRemovingInvite(null);
+    }
+  };
+
   const toggle = async (id: string) => {
     const member = members.find((item) => item.id === id);
     if (!member) return;
@@ -234,7 +252,19 @@ export default function Team({ currentProfile }: { currentProfile: Profile }) {
       )}
       {directoryError&&<div className="panel" role="alert"><h2>Team directory could not be loaded</h2><p>{directoryError}</p><button type="button" className="button secondary" onClick={loadDirectory}>Retry</button></div>}
       {directoryWarning&&<div className="panel" role="status"><p>{directoryWarning}</p><button type="button" className="button secondary" onClick={loadDirectory}>Retry</button></div>}
-      {!directoryError&&pendingInvites.length>0&&<section className="panel pending-invitations"><div><p className="eyebrow">Authorized email</p><h2>Pending invitations</h2><p>These emails have an active invitation but no matching portal profile. An Auth user alone does not grant access; if someone has already signed in, ask an administrator to check their profile.</p></div><div className="pending-invite-list">{pendingInvites.map(invite=><div key={invite.id}><div><strong>{invite.fullName}</strong><small>{invite.email}</small></div><span className="role-pill">{roleLabel(invite.role)}</span><span>{invite.location}</span></div>)}</div></section>}
+      {!directoryError&&pendingInvites.length>0&&<section className="panel pending-invitations">
+        <div><h2>Pending invitations</h2><p>Invitations awaiting first sign-in to the staff portal.</p></div>
+        <div className="pending-invite-list">{pendingInvites.map(invitation=><div key={invitation.id}>
+          <div><strong>{invitation.fullName}</strong><small>{invitation.email}</small></div>
+          <span className="role-pill">{roleLabel(invitation.role)}</span>
+          <div className="pending-invite-actions">
+            <span>{invitation.location}</span>
+            {currentProfile.role==="admin"&&invitation.role==="manager"&&<button type="button" className="button secondary danger" disabled={removingInvite!==null} onClick={()=>void removePendingInvite(invitation)}>
+              <Trash2 size={16} aria-hidden="true"/>{removingInvite===invitation.id?"Removing…":"Remove invite"}
+            </button>}
+          </div>
+        </div>)}</div>
+      </section>}
       <section className="panel table-panel">
         <div className="table-toolbar team-directory-toolbar"><div><h2>Employee directory</h2><p>{directoryLoading ? "Loading team accounts…" : directoryError ? "Directory unavailable" : directoryFiltersActive ? `${filteredMembers.length} of ${members.length} accounts shown` : `${members.filter((member) => member.active).length} active accounts`}</p></div><label className="search-field"><span className="sr-only">Search by team member name or email</span><Search size={17} /><input value={directorySearch} onChange={(event) => setDirectorySearch(event.target.value)} placeholder="Search name or email" /></label></div>
         <div className="team-directory-filters" aria-label="Employee directory column filters">

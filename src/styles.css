@@ -684,3 +684,7 @@ button.status-pill{border:0;cursor:pointer;font:inherit;font-size:.71rem;font-we
 .operations-calendar .calendar-visit-open > span > svg { flex: none; }
 .operations-calendar .calendar-visit-open > small { display: block; overflow-wrap: anywhere; }
 .operations-calendar .calendar-visit-edit { display: grid; place-items: center; width: 1.6rem; min-height: 1.6rem; padding: 0; }
+.pending-invite-list > div > .pending-invite-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+@media (max-width: 650px) {
+  .pending-invite-list > div > .pending-invite-actions { grid-column: 1 / -1; }
+}
