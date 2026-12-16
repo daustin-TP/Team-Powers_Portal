@@ -1,9 +1,13 @@
-import { interviewDate, interviewDays, interviewQuestions, interviewRoles, type Interview } from "./interviewGuide";
+import {
+  interviewDate, interviewDays, interviewQuestionSet, interviewQuestions, interviewReadiness,
+  interviewReadinessKeys, interviewRoles, interviewWrapUp, type Interview,
+} from "./interviewGuide";
 
 export async function downloadInterviewGuide(item: Interview, store: string) {
   const { jsPDF } = await import("jspdf");
   const pdf = new jsPDF({ unit: "pt", format: "letter" });
   const role = interviewRoles[item.job_role];
+  const questionSet = interviewQuestionSet(item.guide ?? {});
   const header = (label: string, y: number) => {
     pdf.setFont("helvetica","bold").setFontSize(11).setTextColor("#006DA9");
     pdf.text(label,40,y);
@@ -28,13 +32,27 @@ export async function downloadInterviewGuide(item: Interview, store: string) {
   label(`Store  ${name(store,130)}`,335,160);
   label(`Interviewer  ${name(item.interviewer_name,210)}`,40,177);
   label(`${interviewDate(item.starts_at)} Central`,335,177);
-  header("Ask for examples",203);
-  let y=224;
-  for (const [i,q] of interviewQuestions(item.job_role).entries()) {
+  let y=203;
+  if (questionSet==="readiness") {
+    header("Work readiness",y);
+    label("Yes",440,y+17);
+    label("No",484,y+17);
+    label("Follow up",516,y+17);
+    y+=31;
+    for (const key of interviewReadinessKeys(item.job_role)) {
+      label(interviewReadiness[key],40,y);
+      for (const x of [443,485,535]) pdf.setDrawColor("#445C73").rect(x,y-7,7,7);
+      y+=15;
+    }
+    y+=7;
+  }
+  header("Ask for examples",y);
+  y+=19;
+  for (const [i,q] of interviewQuestions(item.job_role,questionSet).entries()) {
     label(`${i+1}. ${q}`,40,y,9.5);
     line(54,y+14);
-    line(54,y+29);
-    y+=39;
+    if (questionSet==="original") line(54,y+29);
+    y+=questionSet==="original"?39:28;
   }
   if (item.job_role==="driver") {
     label("Driver requirements",40,y);
@@ -56,7 +74,12 @@ export async function downloadInterviewGuide(item: Interview, store: string) {
     label(day.slice(0,3),x+6,y+79);
     line(x+6,y+94,x+66);
   });
-  y+=122;
+  y+=116;
+  if (questionSet==="readiness") {
+    header("Before you wrap up",y);
+    Object.values(interviewWrapUp).forEach((text,i)=>box(text,40+i*133,y+18));
+    y+=39;
+  }
   header("Record your recommendation",y);
   label("What did they say or do that supports your recommendation?",40,y+17);
   line(40,y+35);

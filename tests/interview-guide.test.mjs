@@ -7,6 +7,15 @@ import ts from "typescript";
 import { interviewDayBoundary, interviewLocalDay, interviewRoles } from "../src/lib/interviewGuide.ts";
 import * as guide from "../src/lib/interviewGuide.ts";
 
+test("interview answers saved on the original guide keep their question labels", () => {
+  const saved = { answers: ["A saved answer"] };
+  assert.equal(guide.interviewQuestionSet(saved), "original");
+  assert.match(guide.interviewQuestions("csr",guide.interviewQuestionSet(saved))[0], /what would you bring to this role/);
+  assert.equal(guide.interviewQuestionSet({}), "readiness");
+  assert.ok(guide.interviewReadinessKeys("driver").includes("driving_requirements"));
+  assert.ok(!guide.interviewReadinessKeys("csr").includes("driving_requirements"));
+});
+
 test("interview calendar groups appointments in Central time through both DST changes", () => {
   assert.equal(interviewDayBoundary("2027-03-14"),"2027-03-14T06:00:00.000Z");
   assert.equal(interviewDayBoundary("2027-03-14",true),"2027-03-15T05:00:00.000Z");
@@ -35,6 +44,8 @@ test("each scheduled role downloads a one-page DASH guide with its preferred hou
     assert.match(document.output,/We only hire GREAT people/);
     assert.match(document.output,/Hours wanted per week/);
     assert.match(document.output,/Actual days and times available/);
+    assert.match(document.output,/Authorized to work in the U.S./);
+    assert.match(document.output,/Reviewed pay/);
     assert.match(document.output,/Sample Candidate/);
   }
 });

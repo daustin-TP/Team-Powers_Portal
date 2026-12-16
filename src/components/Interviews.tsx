@@ -3,7 +3,8 @@ import { CalendarDays, ClipboardCheck, FileDown, Plus } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { preparePhotoOrPdf } from "../lib/photoUpload";
 import {
-  blankInterviewGuide, hiringOutcomes, interviewDate, interviewDayBoundary, interviewDays, interviewQuestions, interviewRoles,
+  blankInterviewGuide, hiringOutcomes, interviewDate, interviewDayBoundary, interviewDays, interviewQuestionSet, interviewQuestions,
+  interviewReadiness, interviewReadinessKeys, interviewRoles, interviewWrapUp,
   interviewStatuses, recommendations, type HiringOutcome, type Interview, type InterviewGuide, type InterviewRole,
 } from "../lib/interviewGuide";
 import type { Profile } from "../types";
@@ -105,7 +106,7 @@ export default function Interviews({ profile, initialId }: { profile: Profile; i
       if(!active)return;
       if(record.error||!record.data){setError(record.error?.message??"This interview is unavailable for your account.");return;}
       const row=record.data as Interview;
-      const form={...blankInterviewGuide(),...row.guide};
+      const form={...blankInterviewGuide(),...row.guide,question_set:interviewQuestionSet(row.guide)};
       setSelected(row);setGuide(form);setSavedGuide(form);setOutcome(row.hiring_outcome);
       setHistory((events.data??[]) as History[]);setFiles(attachments.data??[]);
       if(events.error||attachments.error)setError(events.error?.message??attachments.error?.message??"Some interview details could not be loaded.");
@@ -163,7 +164,7 @@ export default function Interviews({ profile, initialId }: { profile: Profile; i
     setBusy(true);setSubmitting(true);setError("");setMessage("");
     try{
       const saved=await action(name,data,row);
-      const form={...blankInterviewGuide(),...saved.guide};
+      const form={...blankInterviewGuide(),...saved.guide,question_set:interviewQuestionSet(saved.guide)};
       setSelected(saved);setSelectedId(saved.id);setSavedGuide(form);setGuide(form);
       setOutcome(saved.hiring_outcome);setShowForm(false);setChange(null);setDraftFailed(false);
       if(name!=="draft")setRevision((current)=>current+1);
@@ -251,8 +252,21 @@ export default function Interviews({ profile, initialId }: { profile: Profile; i
             <button type="button" disabled={submitting} aria-pressed={guide.mode==="paper"} className={`button ${guide.mode==="paper"?"primary":"secondary"}`} onClick={()=>edit("mode","paper")}>Paper + recap</button>
           </div>}
           <fieldset disabled={selected.status==="completed"||Boolean(change)||submitting}>
+            {guide.question_set === "readiness" && <details open><summary>Work readiness</summary>
+              <div className="interview-fields">{interviewReadinessKeys(selected.job_role).map((key)=><label key={key}>
+                {interviewReadiness[key]}
+                <select value={guide.readiness?.[key]??""} onChange={(event)=>{
+                  const value=event.target.value as "yes"|"no"|"follow_up"|"";
+                  const readiness={...guide.readiness};
+                  if(value)readiness[key]=value;else delete readiness[key];
+                  edit("readiness",readiness);
+                }}>
+                  <option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No</option><option value="follow_up">Follow up</option>
+                </select>
+              </label>)}</div>
+            </details>}
             {(guide.mode==="mobile"||guide.answers.some(Boolean))&&<details open><summary>Interview questions</summary>
-              {interviewQuestions(selected.job_role).map((question,i)=><label key={question}>{question}<textarea rows={2} maxLength={2000} value={guide.answers[i]??""} onChange={(event)=>editIndexed("answers",i,event.target.value)}/></label>)}
+              {interviewQuestions(selected.job_role,guide.question_set).map((question,i)=><label key={question}>{question}<textarea rows={2} maxLength={2000} value={guide.answers[i]??""} onChange={(event)=>editIndexed("answers",i,event.target.value)}/></label>)}
             </details>}
             <details open><summary>Availability</summary>
               <div className="interview-fields">
@@ -265,6 +279,9 @@ export default function Interviews({ profile, initialId }: { profile: Profile; i
             </details>
             <details open><summary>Notes and recommendation</summary>
               {selected.job_role==="driver"&&<label>Driver requirements<select value={guide.driver_requirements} onChange={(event)=>edit("driver_requirements",event.target.value as InterviewGuide["driver_requirements"])}><option value="pending">Pending verification</option><option value="verified">Verified</option></select></label>}
+              {guide.question_set === "readiness" && <div className="interview-fields">{(Object.keys(interviewWrapUp) as (keyof typeof interviewWrapUp)[]).map((key)=>
+                <label className="check-row" key={key}><input type="checkbox" checked={Boolean(guide.wrap_up?.[key])} onChange={(event)=>edit("wrap_up",{...guide.wrap_up,[key]:event.target.checked})}/><span>{interviewWrapUp[key]}</span></label>
+              )}</div>}
               <label>What did they say or do that supports your recommendation?<textarea rows={3} maxLength={4000} value={guide.notes} onChange={(event)=>edit("notes",event.target.value)}/></label>
               <label>Recommendation<select value={guide.recommendation} onChange={(event)=>edit("recommendation",event.target.value as InterviewGuide["recommendation"])}><option value="">Choose a recommendation</option>{Object.entries(recommendations).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
               <label>Next step<input maxLength={250} value={guide.next_step} onChange={(event)=>edit("next_step",event.target.value)}/></label>
